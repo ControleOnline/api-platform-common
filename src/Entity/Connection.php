@@ -75,11 +75,6 @@ class Connection
     private string $name;
 
     #[Groups(['connections:read', 'connections:write'])]
-    #[ApiFilter(filterClass: SearchFilter::class, properties: ['type' => 'exact'])]
-    #[Column(name: 'type', type: 'string', length: 50, nullable: true)]
-    private string $type;
-
-    #[Groups(['connections:read', 'connections:write'])]
     #[ApiFilter(filterClass: SearchFilter::class, properties: ['phone' => 'exact'])]
     #[JoinColumn(name: 'phone_id', referencedColumnName: 'id', nullable: true)]
     #[ManyToOne(targetEntity: Phone::class)]
@@ -181,17 +176,6 @@ class Connection
     public function isOfficialWhatsApp(): bool
     {
         return $this->channel === self::CHANNEL_WHATSAPP_OFFICIAL;
-    }
-
-    public function getType(): ?string
-    {
-        return $this->type;
-    }
-
-    public function setType(?string $type): self
-    {
-        $this->type = $type;
-        return $this;
     }
 
     public function getChannelConfig(): ?string
