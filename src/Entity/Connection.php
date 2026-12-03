@@ -46,6 +46,11 @@ class Connection
     /** Meta WhatsApp Cloud API (PHP calls Graph directly). */
     public const CHANNEL_WHATSAPP_OFFICIAL = 'whatsapp_official';
 
+    /** Mailbox: IMAP to read customer e-mails, SMTP to answer (credentials in channel_config). */
+    public const CHANNEL_EMAIL = 'email';
+
+    public const CHANNELS = [self::CHANNEL_WHATSAPP, self::CHANNEL_WHATSAPP_OFFICIAL, self::CHANNEL_EMAIL];
+
     #[Groups(['connections:read'])]
     #[Column(name: 'id', type: 'integer', nullable: false)]
     #[Id]
@@ -70,11 +75,6 @@ class Connection
     private string $name;
 
     #[Groups(['connections:read', 'connections:write'])]
-    #[ApiFilter(filterClass: SearchFilter::class, properties: ['type' => 'exact'])]
-    #[Column(name: 'type', type: 'string', length: 50, nullable: true)]
-    private string $type;
-
-    #[Groups(['connections:read', 'connections:write'])]
     #[ApiFilter(filterClass: SearchFilter::class, properties: ['phone' => 'exact'])]
     #[JoinColumn(name: 'phone_id', referencedColumnName: 'id', nullable: true)]
     #[ManyToOne(targetEntity: Phone::class)]
@@ -90,7 +90,7 @@ class Connection
     #[Column(
         name: 'channel',
         type: 'string',
-        columnDefinition: "ENUM('whatsapp','whatsapp_official')",
+        columnDefinition: "ENUM('whatsapp','whatsapp_official','email')",
         nullable: false
     )]
     private string $channel = self::CHANNEL_WHATSAPP;
@@ -159,28 +159,23 @@ class Connection
 
     public function setChannel(string $channel): self
     {
-        if ($channel === self::CHANNEL_WHATSAPP_OFFICIAL) {
-            $this->channel = self::CHANNEL_WHATSAPP_OFFICIAL;
-        } else {
-            $this->channel = self::CHANNEL_WHATSAPP;
-        }
+        $this->channel = in_array($channel, self::CHANNELS, true) ? $channel : self::CHANNEL_WHATSAPP;
         return $this;
+    }
+
+    public function isEmail(): bool
+    {
+        return $this->channel === self::CHANNEL_EMAIL;
+    }
+
+    public function isWhatsApp(): bool
+    {
+        return $this->channel !== self::CHANNEL_EMAIL;
     }
 
     public function isOfficialWhatsApp(): bool
     {
         return $this->channel === self::CHANNEL_WHATSAPP_OFFICIAL;
-    }
-
-    public function getType(): ?string
-    {
-        return $this->type;
-    }
-
-    public function setType(?string $type): self
-    {
-        $this->type = $type;
-        return $this;
     }
 
     public function getChannelConfig(): ?string
