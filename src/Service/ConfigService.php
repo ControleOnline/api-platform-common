@@ -6,6 +6,7 @@ use ControleOnline\Entity\Config;
 use ControleOnline\Entity\Device;
 use ControleOnline\Entity\Module;
 use ControleOnline\Entity\People;
+use ControleOnline\Library\Utils\ConfigContext;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 
@@ -39,6 +40,9 @@ class ConfigService
     public function prePersist(Config $config): Config
     {
         $config->setVisibility(self::safeVisibility($config->getConfigKey(), $config->getVisibility()));
+        if ($config->getContext() === null) {
+            $config->setContext(ConfigContext::fromKey($config->getConfigKey()));
+        }
 
         return $config;
     }
@@ -67,6 +71,29 @@ class ConfigService
         return $json ? json_decode($value, true) : $value;
     }
 
+    /**
+     * configKey => value map of every config of a context (app-community#1800). Legacy rows
+     * without context are still matched by the "<context>-" key prefix.
+     */
+    public function getConfigsByContext(?People $people, string $context, bool $json = false): array
+    {
+        if (!$people instanceof People) {
+            return [];
+        }
+
+        /** @var \ControleOnline\Repository\ConfigRepository $repository */
+        $repository = $this->manager->getRepository(Config::class);
+        $configs = $repository->getConfigsByContext($people, $context);
+
+        $values = [];
+        foreach ($configs as $config) {
+            $value = $config->getConfigValue();
+            $values[$config->getConfigKey()] = $json ? json_decode($value, true) : $value;
+        }
+
+        return $values;
+    }
+
     public function discoveryConfig(People $people, $key, $create = true): ?Config
     {
         $config =   $this->manager->getRepository(Config::class)->findOneBy([
@@ -90,7 +117,8 @@ class ConfigService
         string $key,
         $values,
         Module $module,
-        ?string $visibility = 'private'
+        ?string $visibility = 'private',
+        ?string $context = null
     ) {
         $this->technicalConfigAccessService->assertCanManageConfig($people, $key);
 
@@ -111,6 +139,11 @@ class ConfigService
         foreach ($configs as $config) {
             $this->applyConfigValue($config, $values);
             $config->setVisibility(self::safeVisibility($key, $visibility));
+            $config->setContext(
+                ConfigContext::normalize($context)
+                    ?? $config->getContext()
+                    ?? ConfigContext::fromKey($key)
+            );
 
             if ($shouldUpdateModule) {
                 $config->setModule($module);
@@ -151,7 +184,8 @@ class ConfigService
             $payload['configKey'],
             $this->decodeConfigValue($payload['configValue'] ?? null),
             $this->resolveModuleReference($payload['module'] ?? '') ?? $this->resolveConfigModule(),
-            $payload['visibility'] ?? 'public'
+            $payload['visibility'] ?? 'public',
+            $payload['context'] ?? null
         );
     }
 
@@ -165,6 +199,7 @@ class ConfigService
         $people = $this->resolvePeopleReference($payload['people'] ?? '');
         $module = $this->resolveModuleReference($payload['module'] ?? '') ?? $this->resolveConfigModule();
         $visibility = $payload['visibility'] ?? 'public';
+        $context = $payload['context'] ?? null;
         $configs = is_array($payload['configs'] ?? null) ? $payload['configs'] : [];
         $savedItems = [];
 
@@ -180,7 +215,8 @@ class ConfigService
                 $configKey,
                 $this->normalizeConfigValue($configItem['configValue'] ?? ''),
                 $module,
-                $visibility
+                $visibility,
+                $configItem['context'] ?? $context
             );
         }
 
