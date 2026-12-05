@@ -3,6 +3,7 @@
 namespace ControleOnline\Service;
 
 use Cron\CronExpression;
+use Symfony\Component\DependencyInjection\Attribute\AutowireIterator;
 
 class MaintenanceRoutineService
 {
@@ -17,7 +18,23 @@ class MaintenanceRoutineService
         private LogCleanupService $logCleanupService,
         private ?IntegrationService $integrationService = null,
         private ?OverdueOpportunityMaintenanceService $overdueOpportunityMaintenanceService = null,
+        /** @var iterable<MaintenanceRoutineInterface> routines of other packages (app-community#1818) */
+        #[AutowireIterator(MaintenanceRoutineInterface::TAG)]
+        private iterable $extraRoutines = [],
     ) {}
+
+    /** @return array<string, MaintenanceRoutineInterface> */
+    private function extraRoutines(): array
+    {
+        $routines = [];
+        foreach ($this->extraRoutines as $routine) {
+            if ($routine instanceof MaintenanceRoutineInterface && trim($routine->key()) !== '') {
+                $routines[$routine->key()] = $routine;
+            }
+        }
+
+        return $routines;
+    }
 
     public function getRoutineDefinitions(): array
     {
@@ -37,7 +54,10 @@ class MaintenanceRoutineService
                 'title' => 'Oportunidades vencidas para aberto',
                 'description' => 'Move oportunidades de CRM de pendente para aberto quando a data de retorno ja passou.',
             ],
-        ];
+        ] + array_map(
+            static fn (MaintenanceRoutineInterface $r): array => ['key' => $r->key(), 'title' => $r->title(), 'description' => $r->description()],
+            $this->extraRoutines(),
+        );
     }
 
     public function getConfiguredRoutines(): array
@@ -118,12 +138,22 @@ class MaintenanceRoutineService
                     ? $this->overdueOpportunityMaintenanceService->openPendingOpportunities()
                     : ['message' => 'OverdueOpportunityMaintenanceService indisponivel.'],
             ],
-            default => [
+            default => isset($this->extraRoutines()[$routineKey]) ? $this->runExtra($this->extraRoutines()[$routineKey]) : [
                 'key' => $routineKey,
                 'status' => 'ignored',
                 'summary' => ['message' => 'Rotina sem executor registrado.'],
             ],
         };
+    }
+
+    /** A failing routine of another package never stops the maintenance cycle. */
+    private function runExtra(MaintenanceRoutineInterface $routine): array
+    {
+        try {
+            return ['key' => $routine->key(), 'status' => 'success', 'summary' => $routine->run()];
+        } catch (\Throwable $e) {
+            return ['key' => $routine->key(), 'status' => 'error', 'summary' => ['message' => $e->getMessage()]];
+        }
     }
 
     public function isRoutineDue(array $routine, \DateTimeImmutable $now): bool
