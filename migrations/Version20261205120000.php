@@ -47,7 +47,8 @@ final class Version20261205120000 extends AbstractMigration
         $this->addSql("
             UPDATE config c
             JOIN config p
-              ON p.config_key = 'provider-signature'
+              ON p.people_id = c.people_id
+             AND p.config_key = 'provider-signature'
              AND TRIM(BOTH '\"' FROM p.config_value) <> ''
             SET c.context = LOWER(TRIM(BOTH '\"' FROM p.config_value))
             WHERE c.context IS NULL
