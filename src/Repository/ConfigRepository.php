@@ -4,6 +4,7 @@ namespace ControleOnline\Repository;
 
 use ControleOnline\Entity\Config;
 use ControleOnline\Entity\People;
+use ControleOnline\Library\Utils\ConfigContext;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -53,30 +54,43 @@ class ConfigRepository extends ServiceEntityRepository
     }
   }
 
-  public function getKeyValuesByPeople(People $people, string $key): ?array
+  /**
+   * Configs of a context (app-community#1800). Rows written before config.context existed
+   * (context NULL) are still matched by the legacy "<context>-" key prefix, so nothing breaks
+   * while tenants are being migrated/backfilled.
+   *
+   * @return Config[]
+   */
+  public function getConfigsByContext(People $people, string $context): array
   {
-    $result = $this->createQueryBuilder('a')
-      ->andWhere('a.people = :people')
-      ->andWhere('a.configKey LIKE :prefix')
-      ->setParameter('people', $people)
-      ->setParameter('prefix', $key . '-%')
+    $context = ConfigContext::normalize($context);
+    if ($context === null)
+      return [];
 
+    $queryBuilder = $this->createQueryBuilder('a');
+
+    return $queryBuilder
+      ->andWhere('a.people = :people')
+      ->andWhere($queryBuilder->expr()->orX(
+        'a.context = :context',
+        $queryBuilder->expr()->andX(
+          'a.context IS NULL',
+          'a.configKey LIKE :legacy_prefix'
+        )
+      ))
+      ->setParameter('people', $people)
+      ->setParameter('context', $context)
+      ->setParameter('legacy_prefix', ConfigContext::legacyKeyPattern($context))
       ->getQuery()
       ->getResult();
+  }
 
-    if (empty($result))
-      return null;
-
-    $configs = [];
-
-    /**
-     * @var Config $config
-     */
-    foreach ($result as $config) {
-      $configs[$config->getConfigKey()] = $config->getConfigValue();
-    }
-
-    return $configs;
+  /**
+   * configKey => configValue map of a context, or null when the context has no configs.
+   */
+  public function getKeyValuesByPeople(People $people, string $key): ?array
+  {
+    return self::toKeyValues($this->getConfigsByContext($people, $key));
   }
 
   public function getItauConfigByPeople(People $people): ?array
@@ -91,48 +105,24 @@ class ConfigRepository extends ServiceEntityRepository
     if (empty($config) || $config->getConfigValue() != 'itau')
       return null;
 
-    $result = $this->createQueryBuilder('a')
-      ->andWhere('a.people = :people')
-      ->andWhere('a.configKey LIKE :prefix')
-      ->setParameter('people', $people)
-      ->setParameter('prefix', 'itau-shopline-%')
-      ->getQuery()
-      ->getResult();
-
-    if (empty($result))
-      return null;
-
-    $configs = [];
-
-    /**
-     * @var Config $config
-     */
-    foreach ($result as $config) {
-      $configs[$config->getConfigKey()] = $config->getConfigValue();
-    }
-
-    return $configs;
+    return $this->getKeyValuesByPeople($people, ConfigContext::ITAU_SHOPLINE);
   }
 
   public function getMauticConfigByPeople(People $people): ?array
   {
-    $result = $this->createQueryBuilder('a')
-      ->andWhere('a.people = :people')
-      ->andWhere('a.configKey LIKE :prefix')
-      ->setParameter('people', $people)
-      ->setParameter('prefix', 'mautic-%')
+    return $this->getKeyValuesByPeople($people, ConfigContext::MAUTIC);
+  }
 
-      ->getQuery()
-      ->getResult();
-
+  /**
+   * @param Config[] $result
+   */
+  public static function toKeyValues(array $result): ?array
+  {
     if (empty($result))
       return null;
 
     $configs = [];
 
-    /**
-     * @var Config $config
-     */
     foreach ($result as $config) {
       $configs[$config->getConfigKey()] = $config->getConfigValue();
     }

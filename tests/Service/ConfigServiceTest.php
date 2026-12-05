@@ -7,6 +7,7 @@ use ControleOnline\Entity\Module;
 use ControleOnline\Entity\PaymentType;
 use ControleOnline\Entity\People;
 use ControleOnline\Entity\Wallet;
+use ControleOnline\Repository\ConfigRepository;
 use ControleOnline\Service\ConfigService;
 use ControleOnline\Service\DomainService;
 use ControleOnline\Service\PeopleService;
@@ -255,6 +256,90 @@ class ConfigServiceTest extends TestCase
             'public',
             $configsByKey['pos-infinite-pay-wallet']->getVisibility()
         );
+    }
+
+    public function testAddConfigDerivesContextFromLegacyPrefix(): void
+    {
+        $config = new Config();
+
+        $service = $this->createServiceForConfig($config);
+        $service->addConfig(new People(), 'mautic-url', 'https://m.example', new Module());
+
+        self::assertSame('mautic', $config->getContext());
+    }
+
+    public function testAddConfigUsesExplicitContext(): void
+    {
+        $config = new Config();
+
+        $service = $this->createServiceForConfig($config);
+        $service->addConfig(new People(), 'token', 'x', new Module(), 'private', ' ClickSign ');
+
+        self::assertSame('clicksign', $config->getContext());
+    }
+
+    public function testAddConfigKeepsStoredContext(): void
+    {
+        $config = new Config();
+        $config->setContext('clicksign');
+
+        $service = $this->createServiceForConfig($config);
+        $service->addConfig(new People(), 'clicksign-token', 'x', new Module());
+
+        self::assertSame('clicksign', $config->getContext());
+    }
+
+    public function testPrePersistFillsMissingContextOnly(): void
+    {
+        $service = new ConfigService(
+            $this->createStub(EntityManagerInterface::class),
+            $this->createStub(WalletService::class),
+            $this->createStub(PeopleService::class),
+            $this->createStub(TechnicalConfigAccessService::class)
+        );
+
+        $legacy = (new Config())->setConfigKey('itau-shopline-merchant');
+        self::assertSame('itau-shopline', $service->prePersist($legacy)->getContext());
+
+        $explicit = (new Config())->setConfigKey('mautic-url')->setContext('crm');
+        self::assertSame('crm', $service->prePersist($explicit)->getContext());
+
+        $plain = (new Config())->setConfigKey('pos-cash-wallet');
+        self::assertNull($service->prePersist($plain)->getContext());
+    }
+
+    public function testGetConfigsByContextReturnsKeyValueMap(): void
+    {
+        $people = new People();
+        $url = (new Config())->setConfigKey('mautic-url')->setConfigValue('https://m.example');
+        $user = (new Config())->setConfigKey('mautic-basic-auth-user')->setConfigValue('{"a":1}');
+
+        $repository = $this->createMock(ConfigRepository::class);
+        $repository
+            ->expects(self::exactly(2))
+            ->method('getConfigsByContext')
+            ->with($people, 'mautic')
+            ->willReturn([$url, $user]);
+
+        $manager = $this->createMock(EntityManagerInterface::class);
+        $manager->method('getRepository')->with(Config::class)->willReturn($repository);
+
+        $service = new ConfigService(
+            $manager,
+            $this->createStub(WalletService::class),
+            $this->createStub(PeopleService::class),
+            $this->createStub(TechnicalConfigAccessService::class)
+        );
+
+        self::assertSame(
+            ['mautic-url' => 'https://m.example', 'mautic-basic-auth-user' => '{"a":1}'],
+            $service->getConfigsByContext($people, 'mautic')
+        );
+        self::assertSame(
+            ['mautic-url' => null, 'mautic-basic-auth-user' => ['a' => 1]],
+            $service->getConfigsByContext($people, 'mautic', true)
+        );
+        self::assertSame([], $service->getConfigsByContext(null, 'mautic'));
     }
 
     private function createServiceForConfig(Config $config): ConfigService
