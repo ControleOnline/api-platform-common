@@ -6,6 +6,7 @@ use ControleOnline\Entity\People;
 use ControleOnline\Service\ConfigService;
 use ControleOnline\Service\LogCleanupService;
 use ControleOnline\Service\IntegrationService;
+use ControleOnline\Service\MaintenanceRoutineInterface;
 use ControleOnline\Service\MaintenanceRoutineService;
 use ControleOnline\Service\PeopleRoleService;
 use PHPUnit\Framework\TestCase;
@@ -169,5 +170,36 @@ class MaintenanceRoutineServiceTest extends TestCase
         );
 
         self::assertSame('ignored', $result['status']);
+    }
+
+    public function testRoutinesOfOtherPackagesAreListedAndRun(): void
+    {
+        $routine = new class implements MaintenanceRoutineInterface {
+            public function key(): string { return 'ai_handoff_review'; }
+            public function title(): string { return 'Revisao semanal da IA'; }
+            public function description(): string { return 'Analisa os chamados.'; }
+            public function run(): array { return ['issues' => 2]; }
+        };
+        $failing = new class implements MaintenanceRoutineInterface {
+            public function key(): string { return 'broken'; }
+            public function title(): string { return 'Quebrada'; }
+            public function description(): string { return ''; }
+            public function run(): array { throw new \RuntimeException('falhou'); }
+        };
+        $service = new MaintenanceRoutineService(
+            $this->createMock(ConfigService::class),
+            $this->createMock(PeopleRoleService::class),
+            $this->createMock(LogCleanupService::class),
+            null,
+            null,
+            [$routine, $failing],
+        );
+
+        $normalized = $service->normalizeConfiguredRoutines(['ai_handoff_review' => ['enabled' => true, 'cronExpression' => '0 9 * * 1']]);
+        self::assertTrue($normalized['ai_handoff_review']['enabled']);
+        self::assertSame('Revisao semanal da IA', $normalized['ai_handoff_review']['title']);
+        self::assertSame(['key' => 'ai_handoff_review', 'status' => 'success', 'summary' => ['issues' => 2]], $service->runRoutine('ai_handoff_review'));
+        self::assertSame('error', $service->runRoutine('broken')['status']);
+        self::assertSame('ignored', $service->runRoutine('unknown')['status']);
     }
 }
