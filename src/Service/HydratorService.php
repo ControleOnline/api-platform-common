@@ -29,19 +29,15 @@ class HydratorService
     }
     public function error(Exception $e)
     {
-        $errorResponse = [
+        // Never expose server paths/lines to the client (ui-crm#98, P0 item 9).
+        // The exception is still available to the server logs.
+        return [
             '@context' => '/contexts/Error',
             '@type' => 'Error',
             'hydra:title' => 'An error occurred',
             'hydra:description' => $e->getMessage(),
-            'trace' => [
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-                'code' => $e->getCode(),
-            ],
+            'code' => $e->getCode(),
         ];
-
-        return $errorResponse;
     }
 
     public function collectionData($data, $class, $groups,  mixed $arguments = [], ?int $totalItems = null, array $summary = [])
