@@ -72,6 +72,15 @@ class CronJobService
         return $executions;
     }
 
+    /**
+     * Drops the database connection so a long-lived scheduler reconnects on its next
+     * read instead of failing on a connection the server already closed for inactivity.
+     */
+    public function releaseConnection(): void
+    {
+        $this->connection->close();
+    }
+
     public function recordExecution(
         array $job,
         string $status,
