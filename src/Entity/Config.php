@@ -15,6 +15,7 @@ use ApiPlatform\Metadata\Put;
 use ControleOnline\Controller\AddAppConfigAction;
 use ControleOnline\Controller\AddAppConfigsAction;
 use ControleOnline\Controller\DiscoveryMainConfigsAction;
+use ControleOnline\Library\Utils\ConfigContext;
 
 use ControleOnline\Repository\ConfigRepository;
 use Doctrine\ORM\Mapping\Column;
@@ -22,6 +23,7 @@ use Doctrine\ORM\Mapping\Entity;
 use Doctrine\ORM\Mapping\EntityListeners;
 use Doctrine\ORM\Mapping\GeneratedValue;
 use Doctrine\ORM\Mapping\Id;
+use Doctrine\ORM\Mapping\Index;
 use Doctrine\ORM\Mapping\JoinColumn;
 use Doctrine\ORM\Mapping\ManyToOne;
 use Doctrine\ORM\Mapping\Table;
@@ -59,6 +61,7 @@ use Doctrine\ORM\Mapping\UniqueConstraint;
 )]
 #[Table(name: 'config')]
 #[UniqueConstraint(name: 'people_id', columns: ['people_id', 'configKey'])]
+#[Index(name: 'config_people_context', columns: ['people_id', 'context'])]
 
 #[Entity(repositoryClass: ConfigRepository::class)]
 class Config
@@ -79,6 +82,15 @@ class Config
     #[ApiFilter(filterClass: SearchFilter::class, properties: ['configKey' => 'exact'])]
     #[Column(name: 'config_key', type: 'string', length: 255, nullable: false)]
     private string $configKey = '';
+
+    /**
+     * Groups related configs (e.g. every credential of one integration). Replaces the legacy
+     * configKey prefix grouping; NULL on rows not backfilled yet (app-community#1800).
+     */
+    #[Groups(['config:read', 'config:write'])]
+    #[ApiFilter(filterClass: SearchFilter::class, properties: ['context' => 'exact'])]
+    #[Column(name: 'context', type: 'string', length: 100, nullable: true)]
+    private ?string $context = null;
 
     #[Groups(['config:read', 'config:write'])]
     #[ApiFilter(filterClass: SearchFilter::class, properties: ['visibility' => 'exact'])]
@@ -121,6 +133,17 @@ class Config
     public function getConfigKey(): string
     {
         return $this->configKey;
+    }
+
+    public function setContext(?string $context): self
+    {
+        $this->context = ConfigContext::normalize($context);
+        return $this;
+    }
+
+    public function getContext(): ?string
+    {
+        return $this->context;
     }
 
     public function setVisibility(string $visibility): self
