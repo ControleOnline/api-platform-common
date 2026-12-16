@@ -12,6 +12,7 @@ use ControleOnline\Service\DomainService;
 use ControleOnline\Service\ImportService;
 use ControleOnline\Service\LoggerService;
 use ControleOnline\Service\SkyNetService;
+use ControleOnline\Service\RealtimeBatch;
 use Throwable;
 
 #[AsCommand(name: 'import:start', description: 'Processa a fila de importações pendentes')]
@@ -61,7 +62,8 @@ class ImportCommand extends DefaultCommand
                     $import->getImportType()
                 ));
 
-                $this->importService->executeImport($import);
+                // One grouped websocket event per device for the whole import (api-platform-common#135).
+                RealtimeBatch::run(fn () => $this->importService->executeImport($import));
 
             } catch (Throwable $e) {
 
