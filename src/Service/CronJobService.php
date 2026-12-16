@@ -92,26 +92,50 @@ class CronJobService
         $output = trim((string) (($summary['output'] ?? '') . "\n" . ($summary['errorOutput'] ?? '')));
         $durationMs = max(0, ((int) $finishedAt->format('Uv')) - ((int) $startedAt->format('Uv')));
 
-        if ($jobId !== null && $this->tableExists('cron_jobs')) {
-            $this->connection->executeStatement(
-                'UPDATE `cron_jobs`
-                 SET `last_execution_at` = :last_execution_at,
-                     `last_status` = :last_status,
-                     `updated_at` = :updated_at
-                 WHERE `id` = :id',
-                [
-                    'last_execution_at' => $finishedAt,
-                    'last_status' => $status,
-                    'updated_at' => $finishedAt,
-                    'id' => $jobId,
-                ],
-                [
-                    'last_execution_at' => Types::DATETIME_IMMUTABLE,
-                    'last_status' => ParameterType::STRING,
-                    'updated_at' => Types::DATETIME_IMMUTABLE,
-                    'id' => ParameterType::INTEGER,
-                ]
-            );
+        // Tracking is best-effort: the central connection may be read-only, and a failed write must never
+        // abort the scheduler (api-platform-common#115).
+        try {
+            $this->recordExecutionRows($job, $jobId, $status, $startedAt, $finishedAt, $exitCode, $durationMs, $message, $output, $summary);
+        } catch (\Throwable) {
+        }
+    }
+
+    private function recordExecutionRows(
+        array $job,
+        ?int $jobId,
+        string $status,
+        \DateTimeImmutable $startedAt,
+        \DateTimeImmutable $finishedAt,
+        ?int $exitCode,
+        int $durationMs,
+        string $message,
+        string $output,
+        array $summary
+    ): void {
+        try {
+            if ($jobId !== null && $this->tableExists('cron_jobs')) {
+                $this->connection->executeStatement(
+                    'UPDATE `cron_jobs`
+                     SET `last_execution_at` = :last_execution_at,
+                         `last_status` = :last_status,
+                         `updated_at` = :updated_at
+                     WHERE `id` = :id',
+                    [
+                        'last_execution_at' => $finishedAt,
+                        'last_status' => $status,
+                        'updated_at' => $finishedAt,
+                        'id' => $jobId,
+                    ],
+                    [
+                        'last_execution_at' => Types::DATETIME_IMMUTABLE,
+                        'last_status' => ParameterType::STRING,
+                        'updated_at' => Types::DATETIME_IMMUTABLE,
+                        'id' => ParameterType::INTEGER,
+                    ]
+                );
+            }
+        } catch (\Throwable) {
+            // read-only central user: keep going with the other records
         }
 
         $this->recordTenantStatus($job, $jobId, $status, $startedAt, $finishedAt, $exitCode, $durationMs, $message, $output);
@@ -754,6 +778,13 @@ class CronJobService
      * Rows for app:cron:status: the last run of each (job, tenant), plus, as status "missing", every
      * enabled tenant-scope job of an installed tenant that has never been recorded.
      */
+    public function isTenantStatusAvailable(): bool
+    {
+        $this->databaseSwitchService->switchBackToOriginalDatabase();
+
+        return $this->tableExists(self::TENANT_STATUS_TABLE);
+    }
+
     public function getTenantStatusReport(?string $domain = null, ?int $jobId = null): array
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
