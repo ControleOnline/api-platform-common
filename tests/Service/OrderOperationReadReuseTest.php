@@ -25,9 +25,9 @@ final class OrderOperationReadReuseTest extends TestCase
         self::assertSame($status, $service->discoveryStatus('open', 'open', 'integration'));
     }
 
-    public function testFallbackLabelIsReusedWithoutChangingDiscoveryRules(): void
+    public function testUniqueKeyFallbackIsReusedWithinTheRequest(): void
     {
-        $status = (new Status())->setRealStatus('open')->setStatus('Aberto')->setContext('integration');
+        $status = (new Status())->setRealStatus('pending')->setStatus('open')->setContext('integration');
         $repository = $this->createMock(EntityRepository::class);
         $repository->expects(self::exactly(2))->method('findOneBy')->willReturnOnConsecutiveCalls(null, $status);
         $manager = $this->createMock(EntityManagerInterface::class);
