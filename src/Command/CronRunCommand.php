@@ -39,6 +39,7 @@ class CronRunCommand extends DefaultCommand
     /** @var array<int, LockInterface> */
     private array $tickLocks = [];
     private ?int $tickSlot = null;
+    private bool $stopRequested = false;
 
     public function __construct(
         private CronJobService $cronJobService,
@@ -53,7 +54,10 @@ class CronRunCommand extends DefaultCommand
     {
         $this
             ->addOption('server', null, InputOption::VALUE_OPTIONAL, 'Obsoleto e ignorado: o cron cobre todos os tenants, onde quer que estejam hospedados.')
-            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Lista as execucoes devidas sem executar os comandos.');
+            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Lista as execucoes devidas sem executar os comandos.')
+            ->addOption('persistent', null, InputOption::VALUE_NONE, 'Fica em execucao e roda a agenda a cada intervalo (para hospedagens cujo crontab so dispara algumas vezes ao dia).')
+            ->addOption('interval', null, InputOption::VALUE_REQUIRED, 'Segundos entre rodadas no modo persistente.', '60')
+            ->addOption('max-runtime', null, InputOption::VALUE_REQUIRED, 'Encerra o modo persistente apos N segundos (0 = sem limite).', '0');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -64,6 +68,19 @@ class CronRunCommand extends DefaultCommand
         if (trim((string) $input->getOption('server')) !== '') {
             $output->writeln('[app:cron:run] --server is ignored: every tenant is scheduled');
         }
+
+        if ((bool) $input->getOption('persistent')) {
+            return $this->runPersistent();
+        }
+
+        // A persistent scheduler already runs the schedule every interval: a one-shot run would double it.
+        $persistent = $this->lockFactory->createLock($this->persistentLockName());
+        if (!$persistent->acquire(false)) {
+            $output->writeln('[app:cron:run] ignored | a persistent scheduler is running');
+
+            return Command::SUCCESS;
+        }
+        $persistent->release();
 
         if (!$this->acquireTickSlot()) {
             $output->writeln('[app:cron:run] ignored | another centralized cron is running' . $this->describeTickHolders());
@@ -76,6 +93,98 @@ class CronRunCommand extends DefaultCommand
         } finally {
             $this->releaseTickSlot();
         }
+    }
+
+    /**
+     * Persistent mode (api-platform-common#96, #131): stays alive and runs the schedule once per interval,
+     * aligned to the interval boundary, for hosts whose crontab only fires a few times a day. Its own lock
+     * lives as long as the process, so the crontab entry that starts it again only takes over when it is
+     * gone, and one-shot runs step aside while it runs. Each pass uses the same bounded pool as a one-shot run.
+     */
+    protected function runPersistent(): int
+    {
+        $lock = $this->lockFactory->createLock($this->persistentLockName());
+        if (!$lock->acquire(false)) {
+            $this->output->writeln('[app:cron:run] ignored | a persistent scheduler is already running');
+
+            return Command::SUCCESS;
+        }
+
+        $interval = max(1, (int) $this->input->getOption('interval'));
+        $maxRuntime = max(0, (int) $this->input->getOption('max-runtime'));
+        $startedAt = $this->now();
+        $this->stopRequested = false;
+        $this->listenForStopSignals();
+        $this->output->writeln(sprintf(
+            '[app:cron:run] persistent | interval=%ds | max_runtime=%s',
+            $interval,
+            $maxRuntime > 0 ? $maxRuntime . 's' : 'none'
+        ));
+
+        $exitCode = Command::SUCCESS;
+        try {
+            while (!$this->stopRequested) {
+                try {
+                    if ($this->runCommand() !== Command::SUCCESS) {
+                        $exitCode = Command::FAILURE;
+                    }
+                } catch (\Throwable $exception) {
+                    $exitCode = Command::FAILURE;
+                    $this->output->writeln('[app:cron:run] persistent | pass failed | ' . $exception->getMessage());
+                }
+
+                // No "server has gone away" after an idle minute, no memory growth across passes.
+                $this->cronJobService->releaseConnection();
+                gc_collect_cycles();
+
+                if ($maxRuntime > 0 && $this->now() - $startedAt >= $maxRuntime) {
+                    $this->output->writeln('[app:cron:run] persistent | max runtime reached');
+                    break;
+                }
+
+                $this->waitForNextTick($interval);
+            }
+        } finally {
+            $lock->release();
+        }
+
+        return $exitCode;
+    }
+
+    protected function now(): int
+    {
+        return time();
+    }
+
+    protected function waitForNextTick(int $interval): void
+    {
+        $wait = $interval - ($this->now() % $interval);
+        while ($wait-- > 0 && !$this->stopRequested) {
+            sleep(1);
+            if (function_exists('pcntl_signal_dispatch')) {
+                pcntl_signal_dispatch();
+            }
+        }
+    }
+
+    private function listenForStopSignals(): void
+    {
+        if (!function_exists('pcntl_signal')) {
+            return;
+        }
+
+        $stop = function (): void {
+            $this->stopRequested = true;
+        };
+        pcntl_signal(SIGTERM, $stop);
+        pcntl_signal(SIGINT, $stop);
+    }
+
+    private function persistentLockName(): string
+    {
+        $domain = $this->resolveDomainFilter();
+
+        return 'app:cron:run-persistent-' . ($domain !== '' ? $domain : 'all');
     }
 
     protected function runCommand(): int
