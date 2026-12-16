@@ -125,6 +125,12 @@ class MaintenanceRoutineService
 
     public function runRoutine(string $routineKey): array
     {
+        // Order events saved by a routine reach the devices grouped, once per routine (api-platform-common#135).
+        return RealtimeBatch::run(fn (): array => $this->runRoutineNow($routineKey));
+    }
+
+    private function runRoutineNow(string $routineKey): array
+    {
         return match ($routineKey) {
             self::ROUTINE_CLEANUP_LOGS => [
                 'key' => $routineKey,
