@@ -72,6 +72,13 @@ class CronJobService
         return $executions;
     }
 
+    /** Drops the connection so a long-lived scheduler reconnects instead of using one the server closed. */
+    public function releaseConnection(): void
+    {
+        $this->databaseSwitchService->switchBackToOriginalDatabase();
+        $this->connection->close();
+    }
+
     public function recordExecution(
         array $job,
         string $status,
