@@ -10,13 +10,36 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\LockInterface;
 
+/**
+ * Central scheduler (api-platform-common#98).
+ *
+ * - Without --domain it runs every installed tenant listed in the central database, wherever it is hosted.
+ * - With --domain it runs only that tenant (master-scope jobs are skipped).
+ *
+ * Load stays bounded and a slow tenant does not hold the others:
+ * - each (job, tenant) execution has its own lock, so a run still going from a previous tick is skipped
+ *   instead of blocking everything;
+ * - at most CRON_MAX_PARALLEL children (default 4) run at once, counted across overlapping ticks;
+ * - at most CRON_MAX_TICKS central runs (default 2) overlap; each stops starting new jobs after
+ *   CRON_TICK_DEADLINE seconds (default 600) and every child has the hard CRON_JOB_TIMEOUT.
+ */
 #[AsCommand(
     name: 'app:cron:run',
-    description: 'Executa a agenda central de crons no master, expandindo jobs por tenant quando necessario.',
+    description: 'Executa a agenda central de crons para todos os tenants (ou so o tenant de --domain).',
 )]
 class CronRunCommand extends DefaultCommand
 {
+    private const DEFAULT_MAX_PARALLEL = 4;
+    private const DEFAULT_MAX_TICKS = 2;
+    private const DEFAULT_TICK_DEADLINE = 600;
+    private const DEFAULT_LOCK_ALERT_MINUTES = 20;
+
+    /** @var array<int, LockInterface> */
+    private array $tickLocks = [];
+    private ?int $tickSlot = null;
+
     public function __construct(
         private CronJobService $cronJobService,
         private CronJobRunnerService $cronJobRunnerService,
@@ -29,7 +52,7 @@ class CronRunCommand extends DefaultCommand
     protected function configure(): void
     {
         $this
-            ->addOption('server', null, InputOption::VALUE_OPTIONAL, 'Filtra jobs vinculados ao servidor informado.')
+            ->addOption('server', null, InputOption::VALUE_OPTIONAL, 'Obsoleto e ignorado: o cron cobre todos os tenants, onde quer que estejam hospedados.')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Lista as execucoes devidas sem executar os comandos.');
     }
 
@@ -38,74 +61,34 @@ class CronRunCommand extends DefaultCommand
         $this->input = $input;
         $this->output = $output;
 
-        if (!$this->lock->acquire()) {
-            $output->writeln('[app:cron:run] ignored | another centralized cron is running' . $this->describeLockHolder());
+        if (trim((string) $input->getOption('server')) !== '') {
+            $output->writeln('[app:cron:run] --server is ignored: every tenant is scheduled');
+        }
+
+        if (!$this->acquireTickSlot()) {
+            $output->writeln('[app:cron:run] ignored | another centralized cron is running' . $this->describeTickHolders());
 
             return Command::SUCCESS;
         }
 
-        $this->writeHeartbeat();
-
         try {
             return $this->runCommand();
         } finally {
-            if ($this->lock->isAcquired()) {
-                $this->lock->release();
-            }
-            @unlink($this->heartbeatFile());
+            $this->releaseTickSlot();
         }
-    }
-
-    /**
-     * Records who holds the central lock and since when, so a skipped run can say whether the holder is a
-     * slow but live cron or a lock left behind (api-platform-common#98).
-     */
-    private function writeHeartbeat(): void
-    {
-        @file_put_contents($this->heartbeatFile(), json_encode([
-            'pid' => getmypid(),
-            'startedAt' => time(),
-        ]));
-    }
-
-    private function describeLockHolder(): string
-    {
-        $raw = @file_get_contents($this->heartbeatFile());
-        $data = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($data) || !isset($data['pid'], $data['startedAt'])) {
-            return '';
-        }
-
-        $pid = (int) $data['pid'];
-        $minutes = (int) floor((time() - (int) $data['startedAt']) / 60);
-        $alive = $pid > 0 && is_dir('/proc/' . $pid);
-        $line = sprintf(' | holder_pid=%d | holder_alive=%s | held_minutes=%d', $pid, $alive ? 'yes' : 'no', $minutes);
-
-        $alertMinutes = (int) ($_SERVER['CRON_LOCK_ALERT_MINUTES'] ?? $_ENV['CRON_LOCK_ALERT_MINUTES'] ?? getenv('CRON_LOCK_ALERT_MINUTES') ?: 15);
-        if (!$alive || $minutes >= $alertMinutes) {
-            $this->cronJobRunnerService->logLockAlert(sprintf(
-                '[app:cron:run] central lock held for %d min by pid %d (%s): later runs are being skipped',
-                $minutes,
-                $pid,
-                $alive ? 'still running' : 'gone, the lock file is still open in another process'
-            ));
-        }
-
-        return $line;
-    }
-
-    private function heartbeatFile(): string
-    {
-        return rtrim(sys_get_temp_dir(), '/') . '/app-cron-run.' . substr(sha1($this->cronJobRunnerService->getProjectDir()), 0, 12) . '.json';
     }
 
     protected function runCommand(): int
     {
-        $server = $this->resolveServerFilter($this->input);
-        $jobs = $this->cronJobService->getDueJobExecutions(
-            new \DateTimeImmutable(),
-            $server !== '' ? $server : null
-        );
+        $domain = $this->resolveDomainFilter();
+        $jobs = $this->cronJobService->getDueJobExecutions(new \DateTimeImmutable());
+
+        if ($domain !== '') {
+            $jobs = array_values(array_filter(
+                $jobs,
+                static fn(array $job): bool => strcasecmp(trim((string) ($job['domain'] ?? '')), $domain) === 0
+            ));
+        }
 
         if ($jobs === []) {
             $this->output->writeln('[app:cron:run] no due jobs');
@@ -113,7 +96,12 @@ class CronRunCommand extends DefaultCommand
             return Command::SUCCESS;
         }
 
-        $this->output->writeln(sprintf('[app:cron:run] due_jobs=%d', count($jobs)));
+        $this->output->writeln(sprintf(
+            '[app:cron:run] due_jobs=%d | tenants=%d%s',
+            count($jobs),
+            count(array_unique(array_filter(array_map(static fn(array $job): string => (string) ($job['domain'] ?? ''), $jobs)))),
+            $domain !== '' ? ' | domain=' . $domain : ''
+        ));
 
         if ((bool) $this->input->getOption('dry-run')) {
             foreach ($jobs as $job) {
@@ -123,27 +111,220 @@ class CronRunCommand extends DefaultCommand
             return Command::SUCCESS;
         }
 
-        $exitCode = Command::SUCCESS;
-        foreach ($jobs as $job) {
-            $this->output->writeln($this->formatJobLine($job, 'running'));
-            $result = $this->cronJobRunnerService->runConfiguredJob($job);
-            $status = (string) ($result['status'] ?? 'unknown');
-            $this->output->writeln($this->formatJobLine($job, $status));
+        return $this->runPool($jobs);
+    }
 
-            if (in_array($status, ['failure', 'error'], true)) {
-                $exitCode = Command::FAILURE;
+    private function runPool(array $pending): int
+    {
+        $maxParallel = $this->envInt('CRON_MAX_PARALLEL', self::DEFAULT_MAX_PARALLEL, 1);
+        $deadline = time() + $this->envInt('CRON_TICK_DEADLINE', self::DEFAULT_TICK_DEADLINE, 30);
+        $exitCode = Command::SUCCESS;
+        $counts = ['started' => 0, 'busy' => 0, 'deferred' => 0];
+        /** @var list<array{handle: array, job: array, execLock: LockInterface, slotLock: LockInterface}> $running */
+        $running = [];
+
+        while ($pending !== [] || $running !== []) {
+            $startedNow = false;
+
+            while ($pending !== [] && count($running) < $maxParallel && time() < $deadline) {
+                $job = $pending[0];
+
+                $execLock = $this->lockFactory->createLock($this->executionLockName($job));
+                if (!$execLock->acquire(false)) {
+                    array_shift($pending);
+                    $counts['busy']++;
+                    $this->output->writeln($this->formatJobLine($job, 'busy'));
+                    continue;
+                }
+
+                $slotLock = $this->acquireJobSlot($maxParallel);
+                if ($slotLock === null) {
+                    // Every slot is taken (possibly by an overlapping tick): wait for one.
+                    $execLock->release();
+                    break;
+                }
+
+                array_shift($pending);
+                $this->output->writeln($this->formatJobLine($job, 'running'));
+                $startedNow = true;
+                $counts['started']++;
+
+                $started = $this->cronJobRunnerService->startConfiguredJob($job);
+                if (isset($started['result'])) {
+                    $exitCode = $this->reportResult($job, $started['result'], $exitCode);
+                    $slotLock->release();
+                    $execLock->release();
+                    continue;
+                }
+
+                $running[] = [
+                    'handle' => $started['handle'],
+                    'job' => $job,
+                    'execLock' => $execLock,
+                    'slotLock' => $slotLock,
+                ];
+            }
+
+            if ($pending !== [] && time() >= $deadline) {
+                $counts['deferred'] += count($pending);
+                foreach ($pending as $job) {
+                    $this->output->writeln($this->formatJobLine($job, 'deferred'));
+                }
+                $pending = [];
+            }
+
+            foreach ($running as $index => $item) {
+                $result = $this->cronJobRunnerService->collectFinishedJob($item['handle']);
+                if ($result === null) {
+                    continue;
+                }
+
+                $exitCode = $this->reportResult($item['job'], $result, $exitCode);
+                $item['slotLock']->release();
+                $item['execLock']->release();
+                unset($running[$index]);
+            }
+            $running = array_values($running);
+
+            if (!$startedNow && ($pending !== [] || $running !== [])) {
+                usleep($running === [] ? 1000000 : 200000);
             }
         }
+
+        $this->output->writeln(sprintf(
+            '[app:cron:run] done | started=%d | busy=%d | deferred=%d',
+            $counts['started'],
+            $counts['busy'],
+            $counts['deferred']
+        ));
 
         return $exitCode;
     }
 
-    private function resolveServerFilter(InputInterface $input): string
+    private function reportResult(array $job, array $result, int $exitCode): int
     {
-        return trim((string) (
-            $input->getOption('server')
-            ?: ($_ENV['APP_DOMAIN'] ?? $_SERVER['APP_DOMAIN'] ?? getenv('APP_DOMAIN') ?: '')
-        ));
+        $status = (string) ($result['status'] ?? 'unknown');
+        $this->output->writeln($this->formatJobLine($job, $status));
+
+        return in_array($status, ['failure', 'error'], true) ? Command::FAILURE : $exitCode;
+    }
+
+    private function executionLockName(array $job): string
+    {
+        $domain = trim((string) ($job['domain'] ?? ''));
+
+        return sprintf('cron-exec-%s-%s', (string) ($job['id'] ?? $job['key'] ?? ''), $domain !== '' ? $domain : 'master');
+    }
+
+    private function acquireJobSlot(int $maxParallel): ?LockInterface
+    {
+        for ($slot = 0; $slot < $maxParallel; $slot++) {
+            $lock = $this->lockFactory->createLock('cron-slot-' . $slot);
+            if ($lock->acquire(false)) {
+                return $lock;
+            }
+        }
+
+        return null;
+    }
+
+    private function acquireTickSlot(): bool
+    {
+        $maxTicks = $this->envInt('CRON_MAX_TICKS', self::DEFAULT_MAX_TICKS, 1);
+        for ($slot = 0; $slot < $maxTicks; $slot++) {
+            $lock = $this->lockFactory->createLock($this->tickLockName($slot));
+            if ($lock->acquire(false)) {
+                $this->tickLocks[$slot] = $lock;
+                $this->tickSlot = $slot;
+                @file_put_contents($this->heartbeatFile($slot), json_encode([
+                    'pid' => getmypid(),
+                    'startedAt' => time(),
+                ]));
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function releaseTickSlot(): void
+    {
+        if ($this->tickSlot === null) {
+            return;
+        }
+
+        @unlink($this->heartbeatFile($this->tickSlot));
+        $lock = $this->tickLocks[$this->tickSlot] ?? null;
+        if ($lock !== null && $lock->isAcquired()) {
+            $lock->release();
+        }
+        $this->tickSlot = null;
+    }
+
+    /**
+     * Who holds the tick slots and since when, so a skipped run says whether the holders are slow but live
+     * crons or locks left behind; alerts in the cron-jobs log after CRON_LOCK_ALERT_MINUTES.
+     */
+    private function describeTickHolders(): string
+    {
+        $alertMinutes = $this->envInt('CRON_LOCK_ALERT_MINUTES', self::DEFAULT_LOCK_ALERT_MINUTES, 1);
+        $maxTicks = $this->envInt('CRON_MAX_TICKS', self::DEFAULT_MAX_TICKS, 1);
+        $parts = [];
+
+        for ($slot = 0; $slot < $maxTicks; $slot++) {
+            $raw = @file_get_contents($this->heartbeatFile($slot));
+            $data = is_string($raw) ? json_decode($raw, true) : null;
+            if (!is_array($data) || !isset($data['pid'], $data['startedAt'])) {
+                continue;
+            }
+
+            $pid = (int) $data['pid'];
+            $minutes = (int) floor((time() - (int) $data['startedAt']) / 60);
+            $alive = $pid > 0 && is_dir('/proc/' . $pid);
+            $parts[] = sprintf('slot%d=pid %d %s %d min', $slot, $pid, $alive ? 'alive' : 'gone', $minutes);
+
+            if (!$alive || $minutes >= $alertMinutes) {
+                $this->cronJobRunnerService->logLockAlert(sprintf(
+                    '[app:cron:run] tick slot %d held for %d min by pid %d (%s): later runs are being skipped',
+                    $slot,
+                    $minutes,
+                    $pid,
+                    $alive ? 'still running' : 'gone, the lock file is still open in another process'
+                ));
+            }
+        }
+
+        return $parts === [] ? '' : ' | ' . implode(' | ', $parts);
+    }
+
+    private function tickLockName(int $slot): string
+    {
+        $domain = $this->resolveDomainFilter();
+
+        return sprintf('app:cron:run-tick-%s-%d', $domain !== '' ? $domain : 'all', $slot);
+    }
+
+    private function heartbeatFile(int $slot): string
+    {
+        return sprintf(
+            '%s/app-cron-run.%s.%s.json',
+            rtrim(sys_get_temp_dir(), '/'),
+            substr(sha1($this->cronJobRunnerService->getProjectDir()), 0, 12),
+            substr(sha1($this->tickLockName($slot)), 0, 12)
+        );
+    }
+
+    private function resolveDomainFilter(): string
+    {
+        return trim((string) ($this->input?->getOption('domain') ?? ''));
+    }
+
+    private function envInt(string $name, int $default, int $min): int
+    {
+        $value = trim((string) ($_SERVER[$name] ?? $_ENV[$name] ?? getenv($name) ?: ''));
+
+        return is_numeric($value) ? max($min, (int) $value) : $default;
     }
 
     private function formatJobLine(array $job, string $status): string
