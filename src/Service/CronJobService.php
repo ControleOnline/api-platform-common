@@ -112,84 +112,9 @@ class CronJobService
         string $output,
         array $summary
     ): void {
-        try {
-            if ($jobId !== null && $this->tableExists('cron_jobs')) {
-                $this->connection->executeStatement(
-                    'UPDATE `cron_jobs`
-                     SET `last_execution_at` = :last_execution_at,
-                         `last_status` = :last_status,
-                         `updated_at` = :updated_at
-                     WHERE `id` = :id',
-                    [
-                        'last_execution_at' => $finishedAt,
-                        'last_status' => $status,
-                        'updated_at' => $finishedAt,
-                        'id' => $jobId,
-                    ],
-                    [
-                        'last_execution_at' => Types::DATETIME_IMMUTABLE,
-                        'last_status' => ParameterType::STRING,
-                        'updated_at' => Types::DATETIME_IMMUTABLE,
-                        'id' => ParameterType::INTEGER,
-                    ]
-                );
-            }
-        } catch (\Throwable) {
-            // read-only central user: keep going with the other records
-        }
-
+        // The central database is read-only for the API: the run is tracked in the tenant database
+        // (cron_job_tenant_status), which also replaces cron_jobs.last_execution_at (api-platform-common#127).
         $this->recordTenantStatus($job, $jobId, $status, $startedAt, $finishedAt, $exitCode, $durationMs, $message, $output);
-
-        // The central database may have no `log` table: cron_jobs and cron_job_tenant_status are enough
-        // to follow the runs (app:cron:status); the detailed log row is written only where it exists.
-        if (!$this->tableExists('log')) {
-            return;
-        }
-
-        $payload = [
-            'cronJobId' => $jobId,
-            'databaseId' => $this->normalizeNullableInt($job['databaseId'] ?? null),
-            'serverId' => $this->normalizeNullableInt($job['serverId'] ?? null),
-            'domain' => trim((string) ($job['domain'] ?? '')),
-            'status' => $status,
-            'exitCode' => $exitCode,
-            'message' => $message !== '' ? $message : null,
-            'output' => $output !== '' ? mb_substr($output, 0, 60000) : null,
-            'startedAt' => $startedAt->format(\DateTimeInterface::ATOM),
-            'finishedAt' => $finishedAt->format(\DateTimeInterface::ATOM),
-            'durationMs' => $durationMs,
-            'commandLine' => $summary['commandLine'] ?? null,
-        ];
-
-        $this->connection->executeStatement(
-            'INSERT INTO `log` (
-                `type`,
-                `row`,
-                `action`,
-                `class`,
-                `object`
-             ) VALUES (
-                :type,
-                :row,
-                :action,
-                :class,
-                :object
-             )',
-            [
-                'type' => 'cron',
-                'row' => $jobId,
-                'action' => $status,
-                'class' => CronJob::class,
-                'object' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-            ],
-            [
-                'type' => ParameterType::STRING,
-                'row' => $jobId === null ? ParameterType::NULL : ParameterType::INTEGER,
-                'action' => ParameterType::STRING,
-                'class' => ParameterType::STRING,
-                'object' => ParameterType::STRING,
-            ]
-        );
     }
 
     public function cleanupExecutionLogs(int $retentionDays = 30): int
@@ -701,11 +626,13 @@ class CronJobService
 
     public const TENANT_STATUS_TABLE = 'cron_job_tenant_status';
 
-    private bool $tenantStatusTableReady = false;
+    /** @var array<string, bool> tracking table checked per tenant database */
+    private array $tenantStatusTableReady = [];
 
     /**
-     * Last run of each (job, tenant) in the central database, one row per pair (upsert), so the size stays
-     * bounded and app:cron:status can show that every tenant of every server ran (api-platform-common#108).
+     * Last run of each (job, tenant) kept in the tenant's own database (its user can write there; the central
+     * database is read-only): one upserted row per job, so the size stays bounded. Master-scope jobs are kept
+     * in the main tenant's database. app:cron:status reads them back (api-platform-common#127).
      */
     private function recordTenantStatus(
         array $job,
@@ -722,20 +649,28 @@ class CronJobService
             return;
         }
 
+        $domain = trim((string) ($job['domain'] ?? ''));
+        $trackingDomain = $domain !== '' ? $domain : $this->resolveMainTenantDomain();
+        if ($trackingDomain === null) {
+            return;
+        }
+
         try {
-            $this->ensureTenantStatusTable();
+            $this->switchToTenant($trackingDomain);
+            $this->ensureTenantStatusTable($trackingDomain);
             $failed = in_array($status, ['failure', 'error'], true) ? 1 : 0;
             $succeeded = $status === 'success';
             $this->connection->executeStatement(
                 'INSERT INTO `' . self::TENANT_STATUS_TABLE . '`
-                    (`cron_job_id`, `domain`, `database_id`, `server_id`, `last_status`, `exit_code`, `started_at`,
+                    (`cron_job_id`, `command`, `scope`, `domain`, `last_status`, `exit_code`, `started_at`,
                      `finished_at`, `duration_ms`, `runs`, `failures`, `last_success_at`, `message`, `output_tail`, `updated_at`)
                  VALUES
-                    (:job, :domain, :database_id, :server_id, :status, :exit_code, :started_at,
+                    (:job, :command, :scope, :domain, :status, :exit_code, :started_at,
                      :finished_at, :duration_ms, 1, :failed, :last_success_at, :message, :output_tail, :finished_at)
                  ON DUPLICATE KEY UPDATE
-                    `database_id` = VALUES(`database_id`),
-                    `server_id` = VALUES(`server_id`),
+                    `command` = VALUES(`command`),
+                    `scope` = VALUES(`scope`),
+                    `domain` = VALUES(`domain`),
                     `last_status` = VALUES(`last_status`),
                     `exit_code` = VALUES(`exit_code`),
                     `started_at` = VALUES(`started_at`),
@@ -749,9 +684,9 @@ class CronJobService
                     `updated_at` = VALUES(`updated_at`)',
                 [
                     'job' => $jobId,
-                    'domain' => trim((string) ($job['domain'] ?? '')),
-                    'database_id' => $this->normalizeNullableInt($job['databaseId'] ?? null),
-                    'server_id' => $this->normalizeNullableInt($job['serverId'] ?? null),
+                    'command' => mb_substr(trim((string) ($job['command'] ?? '')), 0, 190),
+                    'scope' => ($job['scope'] ?? 'tenant') === 'master' ? 'master' : 'tenant',
+                    'domain' => $domain,
                     'status' => $status,
                     'exit_code' => $exitCode,
                     'started_at' => $startedAt->format('Y-m-d H:i:s'),
@@ -765,12 +700,14 @@ class CronJobService
             );
         } catch (\Throwable) {
             // Tracking must never stop the scheduler.
+        } finally {
+            $this->databaseSwitchService->switchBackToOriginalDatabase();
         }
     }
 
-    private function ensureTenantStatusTable(): void
+    private function ensureTenantStatusTable(string $trackingDomain): void
     {
-        if ($this->tenantStatusTableReady) {
+        if ($this->tenantStatusTableReady[$trackingDomain] ?? false) {
             return;
         }
 
@@ -778,9 +715,9 @@ class CronJobService
             'CREATE TABLE IF NOT EXISTS `' . self::TENANT_STATUS_TABLE . '` (
                 `id` INT NOT NULL AUTO_INCREMENT,
                 `cron_job_id` INT NOT NULL,
+                `command` VARCHAR(190) NOT NULL DEFAULT \'\',
+                `scope` VARCHAR(10) NOT NULL DEFAULT \'tenant\',
                 `domain` VARCHAR(255) NOT NULL DEFAULT \'\',
-                `database_id` INT NULL,
-                `server_id` INT NULL,
                 `last_status` VARCHAR(20) NOT NULL,
                 `exit_code` INT NULL,
                 `started_at` DATETIME NOT NULL,
@@ -793,74 +730,117 @@ class CronJobService
                 `output_tail` TEXT NULL,
                 `updated_at` DATETIME NOT NULL,
                 PRIMARY KEY (`id`),
-                UNIQUE KEY `uniq_cron_job_tenant` (`cron_job_id`, `domain`)
+                UNIQUE KEY `uniq_cron_job_scope` (`cron_job_id`, `scope`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
         );
-        $this->tenantStatusTableReady = true;
+        $this->tenantStatusTableReady[$trackingDomain] = true;
+    }
+
+    private function switchToTenant(string $domain): void
+    {
+        $multiTenancy = $_ENV['MULTI_TENANCY'] ?? $_SERVER['MULTI_TENANCY'] ?? getenv('MULTI_TENANCY');
+        if ($multiTenancy !== false && $multiTenancy !== null && $multiTenancy !== '' && $multiTenancy !== '0' && strtolower((string) $multiTenancy) !== 'false') {
+            $this->databaseSwitchService->switchDatabaseByDomain($domain);
+        }
     }
 
     /**
-     * Rows for app:cron:status: the last run of each (job, tenant), plus, as status "missing", every
-     * enabled tenant-scope job of an installed tenant that has never been recorded.
+     * Where master-scope jobs are tracked: the tenant of APP_DOMAIN (the API itself) when it is a tenancy,
+     * otherwise the first installed tenant.
      */
-    public function isTenantStatusAvailable(): bool
+    private function resolveMainTenantDomain(): ?string
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
+        $appDomain = trim((string) ($_ENV['APP_DOMAIN'] ?? $_SERVER['APP_DOMAIN'] ?? getenv('APP_DOMAIN') ?: ''));
+        if ($appDomain !== '' && $this->findTenantByDomain($appDomain) !== null) {
+            return $appDomain;
+        }
 
-        return $this->tableExists(self::TENANT_STATUS_TABLE);
+        $tenants = $this->getTargetTenants(['scope' => 'tenant']);
+
+        return isset($tenants[0]['app_host']) ? trim((string) $tenants[0]['app_host']) : null;
     }
 
+    /**
+     * Rows for app:cron:status, read from each tenant database: the last run of each job, plus, as status
+     * "missing", every enabled job never recorded there (tenant jobs per tenant, master jobs in the main tenant).
+     */
     public function getTenantStatusReport(?string $domain = null, ?int $jobId = null): array
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
+        $jobs = array_values(array_filter($this->getConfiguredJobs(), static fn(array $job): bool => (bool) ($job['enabled'] ?? false)));
+        $tenants = $this->getTargetTenants(['scope' => 'tenant']);
+        $mainDomain = $this->resolveMainTenantDomain();
 
-        $rows = [];
-        if ($this->tableExists(self::TENANT_STATUS_TABLE)) {
-            $rows = $this->connection->fetchAllAssociative(
-                'SELECT s.`cron_job_id`, j.`command`, s.`domain`, s.`server_id`, s.`last_status`, s.`exit_code`,
-                        s.`finished_at`, s.`duration_ms`, s.`runs`, s.`failures`, s.`last_success_at`, s.`message`
-                 FROM `' . self::TENANT_STATUS_TABLE . '` s
-                 LEFT JOIN `cron_jobs` j ON j.`id` = s.`cron_job_id`
-                 ORDER BY s.`domain` ASC, s.`cron_job_id` ASC'
-            );
+        if ($domain !== null) {
+            $tenant = $this->findTenantByDomain($domain);
+            $tenants = $tenant === null ? [] : array_values(array_filter(
+                $tenants,
+                static fn(array $row): bool => (string) $row['server_id'] === (string) $tenant['server_id']
+            ));
         }
 
-        $seen = [];
-        foreach ($rows as $row) {
-            $seen[$row['cron_job_id'] . '|' . strtolower((string) $row['domain'])] = true;
-        }
-
-        foreach ($this->getConfiguredJobs() as $job) {
-            if (!($job['enabled'] ?? false) || ($job['scope'] ?? 'tenant') !== 'tenant') {
-                continue;
+        $report = [];
+        foreach ($tenants as $tenant) {
+            $host = trim((string) $tenant['app_host']);
+            $isMain = $mainDomain !== null && $this->sameDatabase($host, $mainDomain);
+            $recorded = [];
+            try {
+                $this->switchToTenant($host);
+                if ($this->tableExists(self::TENANT_STATUS_TABLE)) {
+                    foreach ($this->connection->fetchAllAssociative(
+                        'SELECT `cron_job_id`, `command`, `scope`, `domain`, `last_status`, `exit_code`, `finished_at`,
+                                `duration_ms`, `runs`, `failures`, `last_success_at`, `message`
+                         FROM `' . self::TENANT_STATUS_TABLE . '`'
+                    ) as $row) {
+                        $recorded[$row['cron_job_id'] . '|' . $row['scope']] = $row;
+                    }
+                }
+            } catch (\Throwable $exception) {
+                $recorded = null;
+                $error = $exception->getMessage();
+            } finally {
+                $this->databaseSwitchService->switchBackToOriginalDatabase();
             }
-            foreach ($this->getTargetTenants($job) as $tenant) {
-                $key = $job['id'] . '|' . strtolower(trim((string) $tenant['app_host']));
-                if (isset($seen[$key])) {
+
+            foreach ($jobs as $job) {
+                $scope = ($job['scope'] ?? 'tenant') === 'master' ? 'master' : 'tenant';
+                if ($scope === 'master' && !$isMain) {
                     continue;
                 }
-                $rows[] = [
+                $row = $recorded[$job['id'] . '|' . $scope] ?? null;
+                $report[] = [
                     'cron_job_id' => $job['id'],
                     'command' => $job['command'] ?? '',
-                    'domain' => trim((string) $tenant['app_host']),
+                    'domain' => $scope === 'master' ? '(master) ' . $host : $host,
                     'server_id' => $tenant['server_id'] ?? null,
-                    'last_status' => 'missing',
-                    'exit_code' => null,
-                    'finished_at' => null,
-                    'duration_ms' => null,
-                    'runs' => 0,
-                    'failures' => 0,
-                    'last_success_at' => null,
-                    'message' => null,
+                    'last_status' => $recorded === null ? 'unreachable' : ($row['last_status'] ?? 'missing'),
+                    'exit_code' => $row['exit_code'] ?? null,
+                    'finished_at' => $row['finished_at'] ?? null,
+                    'duration_ms' => $row['duration_ms'] ?? null,
+                    'runs' => $row['runs'] ?? 0,
+                    'failures' => $row['failures'] ?? 0,
+                    'last_success_at' => $row['last_success_at'] ?? null,
+                    'message' => $recorded === null ? ($error ?? null) : ($row['message'] ?? null),
                 ];
             }
         }
 
         return array_values(array_filter(
-            $rows,
-            static fn(array $row): bool => ($domain === null || strcasecmp((string) $row['domain'], $domain) === 0)
-                && ($jobId === null || (int) $row['cron_job_id'] === $jobId)
+            $report,
+            static fn(array $row): bool => $jobId === null || (int) $row['cron_job_id'] === $jobId
         ));
+    }
+
+    private function sameDatabase(string $hostA, string $hostB): bool
+    {
+        if (strcasecmp($hostA, $hostB) === 0) {
+            return true;
+        }
+        $a = $this->findTenantByDomain($hostA);
+        $b = $this->findTenantByDomain($hostB);
+
+        return $a !== null && $b !== null && $a['server_id'] !== null && (string) $a['server_id'] === (string) $b['server_id'];
     }
 
     private function tableExists(string $tableName): bool

@@ -11,7 +11,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * Shows the last run of each cron job per tenant, from the central database (api-platform-common#108).
+ * Shows the last run of each cron job per tenant, read from each tenant database (api-platform-common#108, #127).
  * "missing" = an enabled tenant job never recorded for an installed tenant.
  */
 #[AsCommand(
@@ -54,21 +54,22 @@ class CronStatusCommand extends Command
             ));
         }
 
-        if (!$this->cronJobService->isTenantStatusAvailable()) {
-            $output->writeln('<comment>[app:cron:status] central tracking unavailable: table ' . CronJobService::TENANT_STATUS_TABLE . ' does not exist (the central database user needs CREATE/INSERT/UPDATE on it). "missing" below means "not tracked", not "not run".</comment>');
-        }
-
         $summary = [];
+        $lastExecution = [];
         foreach ($rows as $row) {
             $key = $row['cron_job_id'] . ' ' . $row['command'];
             $summary[$key][$row['last_status']] = ($summary[$key][$row['last_status']] ?? 0) + 1;
+            if ($row['finished_at'] !== null && (string) $row['finished_at'] > ($lastExecution[$key] ?? '')) {
+                $lastExecution[$key] = (string) $row['finished_at'];
+            }
         }
         ksort($summary, SORT_NATURAL);
         foreach ($summary as $key => $statuses) {
             ksort($statuses);
             $output->writeln(sprintf(
-                '[app:cron:status] job=%s | %s',
+                '[app:cron:status] job=%s | last_execution_at=%s | %s',
                 $key,
+                $lastExecution[$key] ?? '-',
                 implode(' | ', array_map(static fn($status, $count) => $status . '=' . $count, array_keys($statuses), $statuses))
             ));
         }
@@ -88,7 +89,7 @@ class CronStatusCommand extends Command
             $table->addRow([
                 $row['cron_job_id'],
                 $row['command'],
-                $row['domain'] !== '' ? $row['domain'] : '(master)',
+                $row['domain'],
                 $row['server_id'],
                 $row['last_status'],
                 $row['exit_code'],
