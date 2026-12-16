@@ -11,6 +11,7 @@ class MaintenanceRoutineService
     public const ROUTINE_CLEANUP_LOGS = 'cleanup_logs';
     public const ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS = 'cleanup_ephemeral_integrations';
     public const ROUTINE_OPEN_OVERDUE_OPPORTUNITIES = 'open_overdue_opportunities';
+    public const DEFAULT_EPHEMERAL_CLEANUP_CRON = '23 * * * *';
 
     public function __construct(
         private ConfigService $configService,
@@ -88,6 +89,14 @@ class MaintenanceRoutineService
                 : [];
 
             $cronExpression = trim((string) ($configuredRoutine['cronExpression'] ?? ''));
+
+            // Ephemeral queues (Websocket, PushNotification) have no other expiry: rows for devices that never
+            // reconnect stay open forever. Without any configuration the cleanup runs hourly
+            // (api-platform-integration#212); a tenant can still disable it explicitly.
+            if ($routineKey === self::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS && $configuredRoutine === []) {
+                $configuredRoutine = ['enabled' => true];
+                $cronExpression = self::DEFAULT_EPHEMERAL_CLEANUP_CRON;
+            }
 
             $normalized[$routineKey] = [
                 'key' => $routineKey,
