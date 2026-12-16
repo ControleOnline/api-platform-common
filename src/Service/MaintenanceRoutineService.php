@@ -12,6 +12,8 @@ class MaintenanceRoutineService
     public const ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS = 'cleanup_ephemeral_integrations';
     public const ROUTINE_OPEN_OVERDUE_OPPORTUNITIES = 'open_overdue_opportunities';
     public const DEFAULT_EPHEMERAL_CLEANUP_CRON = '23 * * * *';
+    public const ROUTINE_CLEANUP_OLD_TABLES = 'cleanup_old_tables';
+    public const DEFAULT_OLD_TABLES_CLEANUP_CRON = '47 4 * * *';
 
     public function __construct(
         private ConfigService $configService,
@@ -22,6 +24,7 @@ class MaintenanceRoutineService
         /** @var iterable<MaintenanceRoutineInterface> routines of other packages (app-community#1818) */
         #[AutowireIterator(MaintenanceRoutineInterface::TAG)]
         private iterable $extraRoutines = [],
+        private ?OldTableCleanupService $oldTableCleanupService = null,
     ) {}
 
     /** @return array<string, MaintenanceRoutineInterface> */
@@ -54,6 +57,11 @@ class MaintenanceRoutineService
                 'key' => self::ROUTINE_OPEN_OVERDUE_OPPORTUNITIES,
                 'title' => 'Oportunidades vencidas para aberto',
                 'description' => 'Move oportunidades de CRM de pendente para aberto quando a data de retorno ja passou.',
+            ],
+            self::ROUTINE_CLEANUP_OLD_TABLES => [
+                'key' => self::ROUTINE_CLEANUP_OLD_TABLES,
+                'title' => 'Limpeza de tabelas antigas de conversao',
+                'description' => 'Apaga tabelas <tabela>_old_<data> com mais de 7 dias que ja tem backup em var/backups.',
             ],
         ] + array_map(
             static fn (MaintenanceRoutineInterface $r): array => ['key' => $r->key(), 'title' => $r->title(), 'description' => $r->description()],
@@ -96,6 +104,11 @@ class MaintenanceRoutineService
             if ($routineKey === self::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS && $configuredRoutine === []) {
                 $configuredRoutine = ['enabled' => true];
                 $cronExpression = self::DEFAULT_EPHEMERAL_CLEANUP_CRON;
+            }
+            // Tables kept by a conversion (integration:table:utf8mb4) must go away on their own (api-platform-common#155).
+            if ($routineKey === self::ROUTINE_CLEANUP_OLD_TABLES && $configuredRoutine === []) {
+                $configuredRoutine = ['enabled' => true];
+                $cronExpression = self::DEFAULT_OLD_TABLES_CLEANUP_CRON;
             }
 
             $normalized[$routineKey] = [
@@ -152,6 +165,13 @@ class MaintenanceRoutineService
                 'summary' => $this->overdueOpportunityMaintenanceService instanceof OverdueOpportunityMaintenanceService
                     ? $this->overdueOpportunityMaintenanceService->openPendingOpportunities()
                     : ['message' => 'OverdueOpportunityMaintenanceService indisponivel.'],
+            ],
+            self::ROUTINE_CLEANUP_OLD_TABLES => [
+                'key' => $routineKey,
+                'status' => $this->oldTableCleanupService instanceof OldTableCleanupService ? 'success' : 'ignored',
+                'summary' => $this->oldTableCleanupService instanceof OldTableCleanupService
+                    ? $this->oldTableCleanupService->cleanup()
+                    : ['message' => 'OldTableCleanupService indisponivel.'],
             ],
             default => isset($this->extraRoutines()[$routineKey]) ? $this->runExtra($this->extraRoutines()[$routineKey]) : [
                 'key' => $routineKey,
