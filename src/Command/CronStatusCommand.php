@@ -32,7 +32,8 @@ class CronStatusCommand extends Command
             ->addOption('domain', 'd', InputOption::VALUE_REQUIRED, 'So este tenant.')
             ->addOption('job', null, InputOption::VALUE_REQUIRED, 'So este cron_jobs.id.')
             ->addOption('stale', null, InputOption::VALUE_REQUIRED, 'So execucoes sem sucesso ha mais de N minutos (e as que nunca rodaram).')
-            ->addOption('summary', null, InputOption::VALUE_NONE, 'So o resumo por job e status.');
+            ->addOption('summary', null, InputOption::VALUE_NONE, 'So o resumo por job e status.')
+            ->addOption('output', null, InputOption::VALUE_NONE, 'Mostra a saida da ultima execucao de cada linha (output_tail).');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -102,6 +103,13 @@ class CronStatusCommand extends Command
             ]);
         }
         $table->render();
+
+        if ((bool) $input->getOption('output')) {
+            foreach ($rows as $row) {
+                $output->writeln(sprintf('--- job=%s %s | %s | %s', $row['cron_job_id'], $row['command'], $row['domain'], $row['finished_at'] ?? '-'));
+                $output->writeln(rtrim((string) ($row['output_tail'] ?? '')) ?: '(sem saida registrada)');
+            }
+        }
 
         return Command::SUCCESS;
     }
