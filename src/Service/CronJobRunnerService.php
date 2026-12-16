@@ -4,10 +4,22 @@ namespace ControleOnline\Service;
 
 use ControleOnline\Entity\CronJob;
 use Symfony\Component\HttpKernel\KernelInterface;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
 class CronJobRunnerService
 {
+    /** Hard limit (seconds) for a synchronous job when CRON_JOB_TIMEOUT is not set. 0 disables it. */
+    public const DEFAULT_JOB_TIMEOUT = 900;
+
+    /**
+     * Closes every inherited descriptor above stderr and then execs the real command. The central cron holds
+     * its flock (app:cron:run) on an open file; PHP does not open it with O_CLOEXEC, so without this a child,
+     * and above all a detached long-lived worker, keeps the lock file open and, if the parent dies before
+     * unlocking, every later app:cron:run answers "another centralized cron is running" (api-platform-common#98).
+     */
+    private const CLOSE_INHERITED_FDS = 'for fd in /proc/$$/fd/*; do n=${fd##*/}; case "$n" in 0|1|2) ;; *) [ -e "$fd" ] && eval "exec $n>&-";; esac; done; exec "$@"';
+
     public function __construct(
         private CronJobService $cronJobService,
         private KernelInterface $kernel,
@@ -48,14 +60,22 @@ class CronJobRunnerService
         $arguments = $this->buildExecutionArguments($job, $command);
         $startedAt = new \DateTimeImmutable();
 
+        $commandParts = array_merge(
+            [PHP_BINARY, $this->kernel->getProjectDir() . '/bin/console', $command],
+            $arguments
+        );
+        $commandLine = implode(' ', array_map(
+            static fn(string $part): string => escapeshellarg($part),
+            $commandParts
+        ));
+        $timeout = $this->resolveJobTimeout();
+
         $process = new Process(
-            array_merge(
-                [PHP_BINARY, $this->kernel->getProjectDir() . '/bin/console', $command],
-                $arguments
-            ),
+            $this->withoutInheritedDescriptors($commandParts),
             $this->kernel->getProjectDir()
         );
-        $process->setTimeout(null);
+        // A synchronous job that hangs keeps app:cron:run (and its lock) busy forever: give it a hard limit.
+        $process->setTimeout($timeout);
 
         try {
             // Messenger consumers and websocket servers are long-lived services.
@@ -66,7 +86,7 @@ class CronJobRunnerService
                     $finishedAt = new \DateTimeImmutable();
                     $summary = [
                         'exitCode' => 0,
-                        'commandLine' => $process->getCommandLine(),
+                        'commandLine' => $commandLine,
                         'message' => 'Long-lived process is already running.',
                     ];
                     $this->cronJobService->recordExecution($job, 'success', $startedAt, $finishedAt, 0, $summary);
@@ -80,20 +100,18 @@ class CronJobRunnerService
 
                 $detachedCommand = implode(' ', array_map(
                     static fn(string $part): string => escapeshellarg($part),
-                    array_merge(
-                        [PHP_BINARY, $this->kernel->getProjectDir() . '/bin/console', $command],
-                        $arguments
-                    )
+                    $this->withoutInheritedDescriptors($commandParts)
                 ));
                 $launcher = Process::fromShellCommandline(
-                    'nohup ' . $detachedCommand . ' >/dev/null 2>&1 &',
+                    'nohup ' . $detachedCommand . ' </dev/null >/dev/null 2>&1 &',
                     $this->kernel->getProjectDir()
                 );
+                $launcher->setTimeout(30);
                 $launcher->run();
                 $finishedAt = new \DateTimeImmutable();
                 $summary = [
                     'exitCode' => 0,
-                    'commandLine' => $detachedCommand,
+                    'commandLine' => $commandLine,
                     'message' => 'Long-lived process started by the central scheduler.',
                 ];
                 $this->cronJobService->recordExecution($job, 'success', $startedAt, $finishedAt, 0, $summary);
@@ -111,7 +129,7 @@ class CronJobRunnerService
             $status = $process->isSuccessful() ? 'success' : 'failure';
             $summary = [
                 'exitCode' => $process->getExitCode(),
-                'commandLine' => $process->getCommandLine(),
+                'commandLine' => $commandLine,
                 'output' => $process->getOutput(),
                 'errorOutput' => $process->getErrorOutput(),
             ];
@@ -130,12 +148,12 @@ class CronJobRunnerService
                     '[cron:%s] finished | status=%s | command=%s',
                     (string) ($job['id'] ?? $jobKey),
                     $status,
-                    $process->getCommandLine()
+                    $commandLine
                 ),
                 $this->buildLogContext($job, [
                     'status' => $status,
                     'exitCode' => $process->getExitCode(),
-                    'commandLine' => $process->getCommandLine(),
+                    'commandLine' => $commandLine,
                 ])
             );
 
@@ -147,9 +165,15 @@ class CronJobRunnerService
         } catch (\Throwable $exception) {
             $finishedAt = new \DateTimeImmutable();
             $summary = [
-                'message' => $exception->getMessage(),
-                'commandLine' => $process->getCommandLine(),
+                'message' => $exception instanceof ProcessTimedOutException
+                    ? sprintf('Cron job killed after the %d s limit (CRON_JOB_TIMEOUT).', (int) $timeout)
+                    : $exception->getMessage(),
+                'commandLine' => $commandLine,
             ];
+            if ($exception instanceof ProcessTimedOutException) {
+                $summary['output'] = $process->getOutput();
+                $summary['errorOutput'] = $process->getErrorOutput();
+            }
 
             $this->cronJobService->recordExecution(
                 $job,
@@ -164,10 +188,10 @@ class CronJobRunnerService
                 sprintf(
                     '[cron:%s] failed | %s',
                     (string) ($job['id'] ?? $jobKey),
-                    $exception->getMessage()
+                    $summary['message']
                 ),
                 $this->buildLogContext($job, [
-                    'error' => $exception->getMessage(),
+                    'error' => $summary['message'],
                 ])
             );
 
@@ -175,10 +199,57 @@ class CronJobRunnerService
                 'key' => $jobKey,
                 'status' => 'error',
                 'summary' => [
-                    'message' => $exception->getMessage(),
+                    'message' => $summary['message'],
                 ],
             ];
         }
+    }
+
+    /**
+     * Wraps the command so it starts without the descriptors this PHP process holds open (the cron lock file
+     * among them). Without a usable bash the command runs as before.
+     */
+    public function withoutInheritedDescriptors(array $commandParts): array
+    {
+        $shell = $this->resolveBash();
+        if ($shell === null) {
+            return $commandParts;
+        }
+
+        return array_merge([$shell, '-c', self::CLOSE_INHERITED_FDS, 'cron-job'], $commandParts);
+    }
+
+    /** Seconds, from CRON_JOB_TIMEOUT (0 or negative = no limit), default DEFAULT_JOB_TIMEOUT. */
+    public function resolveJobTimeout(): ?float
+    {
+        $value = trim((string) ($_SERVER['CRON_JOB_TIMEOUT'] ?? $_ENV['CRON_JOB_TIMEOUT'] ?? getenv('CRON_JOB_TIMEOUT') ?: ''));
+        $seconds = is_numeric($value) ? (float) $value : (float) self::DEFAULT_JOB_TIMEOUT;
+
+        return $seconds > 0 ? $seconds : null;
+    }
+
+    public function getProjectDir(): string
+    {
+        return $this->kernel->getProjectDir();
+    }
+
+    public function logLockAlert(string $message): void
+    {
+        $this->logError($message, ['entityClass' => CronJob::class]);
+    }
+
+    private function resolveBash(): ?string
+    {
+        if (!is_dir('/proc/self/fd')) {
+            return null;
+        }
+        foreach (['/bin/bash', '/usr/bin/bash'] as $candidate) {
+            if (is_executable($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 
     private function finishIgnoredJob(array $job, string $jobKey, string $message): array
