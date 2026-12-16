@@ -39,10 +39,12 @@ class CronRunCommand extends DefaultCommand
         $this->output = $output;
 
         if (!$this->lock->acquire()) {
-            $output->writeln('[app:cron:run] ignored | another centralized cron is running');
+            $output->writeln('[app:cron:run] ignored | another centralized cron is running' . $this->describeLockHolder());
 
             return Command::SUCCESS;
         }
+
+        $this->writeHeartbeat();
 
         try {
             return $this->runCommand();
@@ -50,7 +52,51 @@ class CronRunCommand extends DefaultCommand
             if ($this->lock->isAcquired()) {
                 $this->lock->release();
             }
+            @unlink($this->heartbeatFile());
         }
+    }
+
+    /**
+     * Records who holds the central lock and since when, so a skipped run can say whether the holder is a
+     * slow but live cron or a lock left behind (api-platform-common#98).
+     */
+    private function writeHeartbeat(): void
+    {
+        @file_put_contents($this->heartbeatFile(), json_encode([
+            'pid' => getmypid(),
+            'startedAt' => time(),
+        ]));
+    }
+
+    private function describeLockHolder(): string
+    {
+        $raw = @file_get_contents($this->heartbeatFile());
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($data) || !isset($data['pid'], $data['startedAt'])) {
+            return '';
+        }
+
+        $pid = (int) $data['pid'];
+        $minutes = (int) floor((time() - (int) $data['startedAt']) / 60);
+        $alive = $pid > 0 && is_dir('/proc/' . $pid);
+        $line = sprintf(' | holder_pid=%d | holder_alive=%s | held_minutes=%d', $pid, $alive ? 'yes' : 'no', $minutes);
+
+        $alertMinutes = (int) ($_SERVER['CRON_LOCK_ALERT_MINUTES'] ?? $_ENV['CRON_LOCK_ALERT_MINUTES'] ?? getenv('CRON_LOCK_ALERT_MINUTES') ?: 15);
+        if (!$alive || $minutes >= $alertMinutes) {
+            $this->cronJobRunnerService->logLockAlert(sprintf(
+                '[app:cron:run] central lock held for %d min by pid %d (%s): later runs are being skipped',
+                $minutes,
+                $pid,
+                $alive ? 'still running' : 'gone, the lock file is still open in another process'
+            ));
+        }
+
+        return $line;
+    }
+
+    private function heartbeatFile(): string
+    {
+        return rtrim(sys_get_temp_dir(), '/') . '/app-cron-run.' . substr(sha1($this->cronJobRunnerService->getProjectDir()), 0, 12) . '.json';
     }
 
     protected function runCommand(): int
