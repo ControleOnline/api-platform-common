@@ -84,10 +84,22 @@ class CronRunCommand extends DefaultCommand
         $jobs = $this->cronJobService->getDueJobExecutions(new \DateTimeImmutable());
 
         if ($domain !== '') {
+            // Jobs run once per tenant database: --domain selects the database of that hostname (an alias
+            // shares it with the representative hostname) and runs its jobs under the hostname given.
+            $tenant = $this->cronJobService->findTenantByDomain($domain);
+            $serverId = isset($tenant['server_id']) && $tenant['server_id'] !== null ? (int) $tenant['server_id'] : null;
             $jobs = array_values(array_filter(
                 $jobs,
-                static fn(array $job): bool => strcasecmp(trim((string) ($job['domain'] ?? '')), $domain) === 0
+                static fn(array $job): bool => ($job['scope'] ?? 'tenant') !== 'master' && (
+                    ($serverId !== null && isset($job['serverId']) && (int) $job['serverId'] === $serverId)
+                    || strcasecmp(trim((string) ($job['domain'] ?? '')), $domain) === 0
+                )
             ));
+            $jobs = array_map(static function (array $job) use ($domain): array {
+                $job['domain'] = $domain;
+
+                return $job;
+            }, $jobs);
         }
 
         if ($jobs === []) {
@@ -211,9 +223,13 @@ class CronRunCommand extends DefaultCommand
 
     private function executionLockName(array $job): string
     {
+        // One lock per job and tenant database, so two hostnames of the same database never run together.
         $domain = trim((string) ($job['domain'] ?? ''));
+        $target = isset($job['serverId']) && $job['serverId'] !== null
+            ? 'db' . (int) $job['serverId']
+            : ($domain !== '' ? $domain : 'master');
 
-        return sprintf('cron-exec-%s-%s', (string) ($job['id'] ?? $job['key'] ?? ''), $domain !== '' ? $domain : 'master');
+        return sprintf('cron-exec-%s-%s', (string) ($job['id'] ?? $job['key'] ?? ''), $target);
     }
 
     private function acquireJobSlot(int $maxParallel): ?LockInterface
