@@ -42,19 +42,39 @@ class CronJobRunnerService
 
     public function runConfiguredJob(array $job): array
     {
+        $started = $this->startConfiguredJob($job);
+        if (isset($started['result'])) {
+            return $started['result'];
+        }
+
+        while (null === ($result = $this->collectFinishedJob($started['handle']))) {
+            usleep(100000);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Starts a job without waiting for it. Returns ['result' => array] when the job finished at once (ignored,
+     * long-lived service launched or already running, start failure) or ['handle' => array] for a running
+     * child, to be polled with collectFinishedJob(). The central cron uses it to run several tenants in
+     * parallel, each with its own hard timeout (api-platform-common#98).
+     */
+    public function startConfiguredJob(array $job): array
+    {
         $jobKey = (string) ($job['key'] ?? $job['id'] ?? '');
 
         if (!($job['isValid'] ?? false)) {
-            return $this->finishIgnoredJob($job, $jobKey, 'Cron expression is invalid.');
+            return ['result' => $this->finishIgnoredJob($job, $jobKey, 'Cron expression is invalid.')];
         }
 
         $command = trim((string) ($job['command'] ?? ''));
         if ($command === '') {
-            return $this->finishIgnoredJob($job, $jobKey, 'Cron job command is empty.');
+            return ['result' => $this->finishIgnoredJob($job, $jobKey, 'Cron job command is empty.')];
         }
 
         if (!($job['enabled'] ?? false)) {
-            return $this->finishIgnoredJob($job, $jobKey, 'Cron job is disabled.');
+            return ['result' => $this->finishIgnoredJob($job, $jobKey, 'Cron job is disabled.')];
         }
 
         $arguments = $this->buildExecutionArguments($job, $command);
@@ -74,8 +94,17 @@ class CronJobRunnerService
             $this->withoutInheritedDescriptors($commandParts),
             $this->kernel->getProjectDir()
         );
-        // A synchronous job that hangs keeps app:cron:run (and its lock) busy forever: give it a hard limit.
+        // A synchronous job that hangs would keep its slot (and its tenant) busy forever: hard limit.
         $process->setTimeout($timeout);
+
+        $handle = [
+            'job' => $job,
+            'jobKey' => $jobKey,
+            'process' => $process,
+            'startedAt' => $startedAt,
+            'commandLine' => $commandLine,
+            'timeout' => $timeout,
+        ];
 
         try {
             // Messenger consumers and websocket servers are long-lived services.
@@ -91,11 +120,11 @@ class CronJobRunnerService
                     ];
                     $this->cronJobService->recordExecution($job, 'success', $startedAt, $finishedAt, 0, $summary);
 
-                    return [
+                    return ['result' => [
                         'key' => $jobKey,
                         'status' => 'success',
                         'summary' => $summary,
-                    ];
+                    ]];
                 }
 
                 $detachedCommand = implode(' ', array_map(
@@ -116,14 +145,35 @@ class CronJobRunnerService
                 ];
                 $this->cronJobService->recordExecution($job, 'success', $startedAt, $finishedAt, 0, $summary);
 
-                return [
+                return ['result' => [
                     'key' => $jobKey,
                     'status' => 'success',
                     'summary' => $summary,
-                ];
+                ]];
             }
 
-            $process->run();
+            $process->start();
+        } catch (\Throwable $exception) {
+            return ['result' => $this->finishFailedJob($handle, $exception)];
+        }
+
+        return ['handle' => $handle];
+    }
+
+    /** Null while the child runs; the recorded result once it finished or was killed by its timeout. */
+    public function collectFinishedJob(array $handle): ?array
+    {
+        /** @var Process $process */
+        $process = $handle['process'];
+        $job = $handle['job'];
+        $jobKey = $handle['jobKey'];
+        $commandLine = $handle['commandLine'];
+
+        try {
+            $process->checkTimeout();
+            if ($process->isRunning()) {
+                return null;
+            }
 
             $finishedAt = new \DateTimeImmutable();
             $status = $process->isSuccessful() ? 'success' : 'failure';
@@ -137,7 +187,7 @@ class CronJobRunnerService
             $this->cronJobService->recordExecution(
                 $job,
                 $status,
-                $startedAt,
+                $handle['startedAt'],
                 $finishedAt,
                 $process->getExitCode(),
                 $summary
@@ -154,6 +204,7 @@ class CronJobRunnerService
                     'status' => $status,
                     'exitCode' => $process->getExitCode(),
                     'commandLine' => $commandLine,
+                    'durationSeconds' => $finishedAt->getTimestamp() - $handle['startedAt']->getTimestamp(),
                 ])
             );
 
@@ -163,46 +214,61 @@ class CronJobRunnerService
                 'summary' => $summary,
             ];
         } catch (\Throwable $exception) {
-            $finishedAt = new \DateTimeImmutable();
-            $summary = [
-                'message' => $exception instanceof ProcessTimedOutException
-                    ? sprintf('Cron job killed after the %d s limit (CRON_JOB_TIMEOUT).', (int) $timeout)
-                    : $exception->getMessage(),
-                'commandLine' => $commandLine,
-            ];
-            if ($exception instanceof ProcessTimedOutException) {
-                $summary['output'] = $process->getOutput();
-                $summary['errorOutput'] = $process->getErrorOutput();
-            }
-
-            $this->cronJobService->recordExecution(
-                $job,
-                'error',
-                $startedAt,
-                $finishedAt,
-                null,
-                $summary
-            );
-
-            $this->logError(
-                sprintf(
-                    '[cron:%s] failed | %s',
-                    (string) ($job['id'] ?? $jobKey),
-                    $summary['message']
-                ),
-                $this->buildLogContext($job, [
-                    'error' => $summary['message'],
-                ])
-            );
-
-            return [
-                'key' => $jobKey,
-                'status' => 'error',
-                'summary' => [
-                    'message' => $summary['message'],
-                ],
-            ];
+            return $this->finishFailedJob($handle, $exception);
         }
+    }
+
+    private function finishFailedJob(array $handle, \Throwable $exception): array
+    {
+        /** @var Process $process */
+        $process = $handle['process'];
+        $job = $handle['job'];
+        $jobKey = $handle['jobKey'];
+
+        if ($process->isRunning()) {
+            $process->stop(5);
+        }
+
+        $finishedAt = new \DateTimeImmutable();
+        $summary = [
+            'message' => $exception instanceof ProcessTimedOutException
+                ? sprintf('Cron job killed after the %d s limit (CRON_JOB_TIMEOUT).', (int) $handle['timeout'])
+                : $exception->getMessage(),
+            'commandLine' => $handle['commandLine'],
+        ];
+        if ($exception instanceof ProcessTimedOutException) {
+            $summary['output'] = $process->getOutput();
+            $summary['errorOutput'] = $process->getErrorOutput();
+        }
+
+        $this->cronJobService->recordExecution(
+            $job,
+            'error',
+            $handle['startedAt'],
+            $finishedAt,
+            null,
+            $summary
+        );
+
+        $this->logError(
+            sprintf(
+                '[cron:%s] failed | domain=%s | %s',
+                (string) ($job['id'] ?? $jobKey),
+                (string) ($job['domain'] ?? ''),
+                $summary['message']
+            ),
+            $this->buildLogContext($job, [
+                'error' => $summary['message'],
+            ])
+        );
+
+        return [
+            'key' => $jobKey,
+            'status' => 'error',
+            'summary' => [
+                'message' => $summary['message'],
+            ],
+        ];
     }
 
     /**
@@ -382,6 +448,7 @@ class CronJobRunnerService
             'cronJobId' => isset($job['id']) ? (int) $job['id'] : null,
             'cronJobTitle' => trim((string) ($job['title'] ?? '')),
             'cronJobCommand' => trim((string) ($job['command'] ?? '')),
+            'domain' => trim((string) ($job['domain'] ?? '')),
             ...$context,
         ];
     }
