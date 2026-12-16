@@ -797,7 +797,7 @@ class CronJobService
                 if ($this->tableExists(self::TENANT_STATUS_TABLE)) {
                     foreach ($this->connection->fetchAllAssociative(
                         'SELECT `cron_job_id`, `command`, `scope`, `domain`, `last_status`, `exit_code`, `finished_at`,
-                                `duration_ms`, `runs`, `failures`, `last_success_at`, `message`
+                                `duration_ms`, `runs`, `failures`, `last_success_at`, `message`, `output_tail`
                          FROM `' . self::TENANT_STATUS_TABLE . '`'
                     ) as $row) {
                         $recorded[$row['cron_job_id'] . '|' . $row['scope']] = $row;
@@ -829,6 +829,7 @@ class CronJobService
                     'failures' => $row['failures'] ?? 0,
                     'last_success_at' => $row['last_success_at'] ?? null,
                     'message' => $recorded === null ? ($error ?? null) : ($row['message'] ?? null),
+                    'output_tail' => $row['output_tail'] ?? null,
                 ];
             }
         }
