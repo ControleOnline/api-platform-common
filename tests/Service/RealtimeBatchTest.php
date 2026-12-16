@@ -133,4 +133,51 @@ class RealtimeBatchTest extends TestCase
         self::assertFalse(RealtimeBatch::isActive());
         self::assertCount(1, $this->sent, 'events of the work already done are still delivered');
     }
+
+    public function testManagerPushesAreKeptPerCompanyUntilTheOutermostEnd(): void
+    {
+        $pushes = [];
+        $flusher = function (mixed $target, array $messages) use (&$pushes): void {
+            $pushes[] = [$target, $messages];
+        };
+
+        self::assertFalse(RealtimeBatch::deferPush('1', 'company-1', '{"event":"order.created","order":1}', $flusher));
+
+        RealtimeBatch::begin();
+        RealtimeBatch::run(function () use ($flusher): void {
+            self::assertTrue(RealtimeBatch::deferPush('1', 'company-1', '{"event":"order.created","order":1}', $flusher));
+            self::assertTrue(RealtimeBatch::deferPush('1', 'company-1', '{"event":"order.created","order":2}', $flusher));
+            self::assertTrue(RealtimeBatch::deferPush('2', 'company-2', '{"event":"order.created","order":3}', $flusher));
+        });
+        // Periodic websocket flushes never send pushes.
+        RealtimeBatch::flush();
+        self::assertSame([], $pushes);
+        RealtimeBatch::end();
+
+        self::assertCount(2, $pushes);
+        self::assertSame('company-1', $pushes[0][0]);
+        self::assertCount(2, $pushes[0][1]);
+        self::assertSame('company-2', $pushes[1][0]);
+        self::assertCount(1, $pushes[1][1]);
+    }
+
+    public function testHistoricalBatchesDropManagerPushes(): void
+    {
+        $pushes = [];
+        $flusher = function (mixed $target, array $messages) use (&$pushes): void {
+            $pushes[] = [$target, $messages];
+        };
+
+        RealtimeBatch::run(function () use ($flusher): void {
+            RealtimeBatch::markHistorical();
+            self::assertTrue(RealtimeBatch::isHistorical());
+            self::assertTrue(RealtimeBatch::deferPush('1', 'company-1', '{"event":"order.created","order":1}', $flusher));
+        });
+
+        self::assertSame([], $pushes);
+        self::assertFalse(RealtimeBatch::isHistorical(), 'the mark ends with the batch');
+
+        RealtimeBatch::markHistorical();
+        self::assertFalse(RealtimeBatch::isHistorical(), 'no effect outside a batch');
+    }
 }
