@@ -71,4 +71,48 @@ class CronRunCommandTest extends TestCase
         $tester->execute([]);
         self::assertStringContainsString('status=busy | job=4 | scope=tenant | domain=a.example.com', $tester->getDisplay());
     }
+
+    public function testPersistentModeRunsOnePassPerIntervalUntilMaxRuntime(): void
+    {
+        $service = $this->createMock(CronJobService::class);
+        $service->expects(self::exactly(3))->method('getDueJobExecutions')->willReturn([]);
+        $service->expects(self::exactly(3))->method('releaseConnection');
+
+        $runner = $this->createMock(CronJobRunnerService::class);
+        $runner->method('getProjectDir')->willReturn(sys_get_temp_dir());
+
+        $command = new class($service, $runner, new LockFactory(new InMemoryStore())) extends CronRunCommand {
+            public int $clock = 1000;
+
+            protected function now(): int
+            {
+                return $this->clock;
+            }
+
+            protected function waitForNextTick(int $interval): void
+            {
+                $this->clock += $interval;
+            }
+        };
+
+        $tester = new CommandTester($command);
+        self::assertSame(Command::SUCCESS, $tester->execute(['--persistent' => true, '--interval' => '60', '--max-runtime' => '120']));
+        self::assertStringContainsString('max runtime reached', $tester->getDisplay());
+    }
+
+    public function testOneShotStepsAsideWhileAPersistentSchedulerRuns(): void
+    {
+        $factory = new LockFactory(new InMemoryStore());
+        $held = $factory->createLock('app:cron:run-persistent-all');
+        self::assertTrue($held->acquire());
+
+        $service = $this->createMock(CronJobService::class);
+        $service->expects(self::never())->method('getDueJobExecutions');
+        $runner = $this->createMock(CronJobRunnerService::class);
+        $runner->method('getProjectDir')->willReturn(sys_get_temp_dir());
+
+        $tester = new CommandTester(new CronRunCommand($service, $runner, $factory));
+        $tester->execute([]);
+        self::assertStringContainsString('a persistent scheduler is running', $tester->getDisplay());
+    }
 }
