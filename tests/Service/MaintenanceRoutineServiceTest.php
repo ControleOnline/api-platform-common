@@ -202,4 +202,25 @@ class MaintenanceRoutineServiceTest extends TestCase
         self::assertSame('error', $service->runRoutine('broken')['status']);
         self::assertSame('ignored', $service->runRoutine('unknown')['status']);
     }
+
+    public function testEphemeralCleanupIsOnByDefaultButCanBeDisabled(): void
+    {
+        $service = new MaintenanceRoutineService(
+            $this->createMock(ConfigService::class),
+            $this->createMock(PeopleRoleService::class),
+            $this->createMock(LogCleanupService::class),
+            null,
+            null,
+        );
+
+        $default = $service->normalizeConfiguredRoutines([]);
+        self::assertTrue($default[MaintenanceRoutineService::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS]['enabled']);
+        self::assertSame(MaintenanceRoutineService::DEFAULT_EPHEMERAL_CLEANUP_CRON, $default[MaintenanceRoutineService::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS]['cronExpression']);
+        self::assertFalse($default[MaintenanceRoutineService::ROUTINE_CLEANUP_LOGS]['enabled']);
+
+        $disabled = $service->normalizeConfiguredRoutines([
+            MaintenanceRoutineService::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS => ['enabled' => false, 'cronExpression' => '0 3 * * *'],
+        ]);
+        self::assertFalse($disabled[MaintenanceRoutineService::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS]['enabled']);
+    }
 }
