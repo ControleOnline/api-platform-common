@@ -41,6 +41,11 @@ abstract class DefaultCommand extends Command
         $domain = $input->getOption('domain');
 
         if ($domain) {
+            // The lock follows the tenant: import:start for one domain must not skip because another
+            // domain's run (e.g. from app:cron:run) holds the command-wide lock (api-platform-common#98).
+            if (!$this->lock->isAcquired()) {
+                $this->lock = $this->lockFactory->createLock($this->getName() . '-' . trim((string) $domain));
+            }
             $this->addLog(sprintf('Executando worker para o domínio: %s', $domain));
             $this->setExecutionDomainContext((string) $domain);
             if ($_ENV['MULTI_TENANCY'])
