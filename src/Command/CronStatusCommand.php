@@ -54,6 +54,10 @@ class CronStatusCommand extends Command
             ));
         }
 
+        if (!$this->cronJobService->isTenantStatusAvailable()) {
+            $output->writeln('<comment>[app:cron:status] central tracking unavailable: table ' . CronJobService::TENANT_STATUS_TABLE . ' does not exist (the central database user needs CREATE/INSERT/UPDATE on it). "missing" below means "not tracked", not "not run".</comment>');
+        }
+
         $summary = [];
         foreach ($rows as $row) {
             $key = $row['cron_job_id'] . ' ' . $row['command'];
