@@ -507,7 +507,7 @@ class CronJobService
             $types['server_id'] = ParameterType::INTEGER;
         }
 
-        return $this->connection->executeQuery(
+        $rows = $this->connection->executeQuery(
             sprintf(
                 'SELECT `id`, `server_id`, `app_host`
                  FROM `tenancies`
@@ -518,6 +518,31 @@ class CronJobService
             $params,
             $types
         )->fetchAllAssociative();
+
+        // tenancies.server_id is the tenant database: several hostnames (aliases) can share it. A job runs
+        // once per database, through its first hostname, or the same queue would be consumed concurrently
+        // by every alias (api-platform-common#122).
+        $perDatabase = [];
+        foreach ($rows as $row) {
+            $key = $row['server_id'] !== null && $row['server_id'] !== '' ? 'db' . $row['server_id'] : 'host' . $row['id'];
+            $perDatabase[$key] ??= $row;
+        }
+
+        return array_values($perDatabase);
+    }
+
+    /** The tenancy row of a hostname (id, server_id, app_host), or null. */
+    public function findTenantByDomain(string $domain): ?array
+    {
+        $this->databaseSwitchService->switchBackToOriginalDatabase();
+
+        $row = $this->connection->fetchAssociative(
+            'SELECT `id`, `server_id`, `app_host` FROM `tenancies` WHERE `app_host` = :domain LIMIT 1',
+            ['domain' => trim($domain)],
+            ['domain' => ParameterType::STRING]
+        );
+
+        return is_array($row) ? $row : null;
     }
 
     private function isRunnableNow(array $job, \DateTimeInterface $now): bool
