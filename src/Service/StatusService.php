@@ -32,30 +32,38 @@ class StatusService
         return $status;
     }
 
+    /**
+     * Returns the status with the requested label in the requested context.
+     *
+     * Lookup order: (realStatus, status, context) -> (status, context), which is
+     * the table's unique key -> create. A row with the same realStatus but a
+     * different label is never reused: "pending/error" must not become
+     * "pending/processing". Use discoveryRealStatus() to match by realStatus.
+     */
     public function discoveryStatus($realStatus, $name, $context): Status
     {
         $request = $this->requestStack?->getCurrentRequest();
         $key = '_status_lookup_' . spl_object_id($this->manager) . '_' . hash('sha256', serialize([$realStatus, $name, $context]));
         $cached = $request?->attributes->get($key);
-        if ($cached instanceof Status && $cached->getRealStatus() === $realStatus && $cached->getContext() === $context) {
+        if ($cached instanceof Status && $this->matches($cached, $name, $context)) {
             return $cached;
         }
-        $status = $this->manager->getRepository(Status::class)->findOneBy([
+
+        $repository = $this->manager->getRepository(Status::class);
+        $status = $repository->findOneBy([
             'realStatus' => $realStatus,
             'status' => $name,
             'context' => $context,
         ]);
 
-        if ($status instanceof Status) {
-            $request?->attributes->set($key, $status);
-            return $status;
+        // Same label in the same context (unique key), even if realStatus differs.
+        if (!$status instanceof Status) {
+            $status = $repository->findOneBy([
+                'status' => $name,
+                'context' => $context,
+            ]);
         }
 
-        // Prefer an existing row with the same realStatus + context (any label).
-        $status = $this->manager->getRepository(Status::class)->findOneBy([
-            'realStatus' => $realStatus,
-            'context' => $context,
-        ]);
         if ($status instanceof Status) {
             $request?->attributes->set($key, $status);
             return $status;
@@ -75,5 +83,11 @@ class StatusService
 
         $request?->attributes->set($key, $status);
         return $status;
+    }
+
+    private function matches(Status $status, $name, $context): bool
+    {
+        return $status->getContext() === $context
+            && strcasecmp((string) $status->getStatus(), (string) $name) === 0;
     }
 }
