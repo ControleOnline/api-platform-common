@@ -9,6 +9,7 @@ use ControleOnline\Entity\People;
 use ControleOnline\Library\Utils\ConfigContext;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 
 
 class ConfigService
@@ -179,6 +180,11 @@ class ConfigService
 
     public function addConfigFromPayload(array $payload): Config
     {
+        $key = $payload['configKey'] ?? null;
+        if (!is_string($key) || trim($key) === '') {
+            throw new BadRequestHttpException('configKey is required.');
+        }
+
         return $this->addConfig(
             $this->resolvePeopleReference($payload['people'] ?? ''),
             $payload['configKey'],

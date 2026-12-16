@@ -384,4 +384,17 @@ class ConfigServiceTest extends TestCase
             $technicalConfigAccessService
         );
     }
+
+    public function testAddConfigFromPayloadWithoutKeyIsABadRequest(): void
+    {
+        $service = new ConfigService(
+            $this->createStub(EntityManagerInterface::class),
+            $this->createStub(WalletService::class),
+            $this->createStub(PeopleService::class),
+            $this->createStub(TechnicalConfigAccessService::class)
+        );
+
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\BadRequestHttpException::class);
+        $service->addConfigFromPayload(['people' => '/people/1', 'configValue' => '1']);
+    }
 }
