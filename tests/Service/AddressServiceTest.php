@@ -11,11 +11,13 @@ use ControleOnline\Entity\People;
 use ControleOnline\Entity\State;
 use ControleOnline\Entity\Street;
 use ControleOnline\Service\AddressService;
+use ControleOnline\Service\PeopleService;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
 use LogicException;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
 
 #[AllowMockObjectsWithoutExpectations]
 class AddressServiceTest extends TestCase
@@ -78,7 +80,11 @@ class AddressServiceTest extends TestCase
             ->method('flush');
 
         $service = $this->getMockBuilder(AddressService::class)
-            ->setConstructorArgs([$manager])
+            ->setConstructorArgs([
+                $manager,
+                $this->createStub(PeopleService::class),
+                $this->createStub(AuthorizationCheckerInterface::class),
+            ])
             ->onlyMethods([
                 'discoveryCep',
                 'getCountry',
