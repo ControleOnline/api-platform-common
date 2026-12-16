@@ -13,6 +13,10 @@ namespace ControleOnline\Service;
  *
  * The screens reload their store on any message of their company, so one grouped event still refreshes them,
  * and devices do not get one notification per imported order.
+ *
+ * Manager push notifications (api-platform-common#139) are kept per company until the outermost scope ends,
+ * never flushed halfway, so a batch sends at most one push per company. A scope marked historical (backfill of
+ * old orders) sends none.
  */
 final class RealtimeBatch
 {
@@ -28,6 +32,11 @@ final class RealtimeBatch
     private static array $pending = [];
     /** @var callable|null */
     private static $flusher = null;
+    private static bool $historical = false;
+    /** @var array<string, array{target: mixed, messages: list<string>}> */
+    private static array $pushes = [];
+    /** @var callable|null */
+    private static $pushFlusher = null;
 
     /** Runs $fn inside a batch scope; the kept events are sent when the outermost scope ends. */
     public static function run(callable $fn): mixed
@@ -52,8 +61,68 @@ final class RealtimeBatch
         }
         self::$depth--;
         if (self::$depth === 0) {
-            self::flush();
+            try {
+                self::flush();
+            } finally {
+                self::flushPushes();
+                self::$historical = false;
+            }
         }
+    }
+
+    /** Marks the open batch as historical (old orders): its manager pushes are dropped. */
+    public static function markHistorical(): void
+    {
+        if (self::$depth > 0) {
+            self::$historical = true;
+        }
+    }
+
+    public static function isHistorical(): bool
+    {
+        return self::$depth > 0 && self::$historical;
+    }
+
+    /**
+     * Keeps a manager push $message for $key (company) until the outermost scope ends. Returns false when no batch
+     * is open (send it now). $flusher(mixed $target, list<string> $messages) sends the kept pushes of one key.
+     */
+    public static function deferPush(string $key, mixed $target, string $message, callable $flusher): bool
+    {
+        if (!self::isActive()) {
+            return false;
+        }
+        if (self::$historical) {
+            return true;
+        }
+
+        self::$pushes[$key] ??= ['target' => $target, 'messages' => []];
+        self::$pushes[$key]['messages'][] = $message;
+        self::$pushFlusher = $flusher;
+
+        return true;
+    }
+
+    /** Sends the kept manager pushes, one call per key. Returns how many keys were sent. */
+    private static function flushPushes(): int
+    {
+        $pushes = self::$pushes;
+        $flusher = self::$pushFlusher;
+        self::$pushes = [];
+        if ($pushes === [] || !is_callable($flusher)) {
+            return 0;
+        }
+
+        self::$flushing = true;
+        try {
+            foreach ($pushes as $entry) {
+                $flusher($entry['target'], $entry['messages']);
+            }
+        } finally {
+            self::$flushing = false;
+        }
+
+        return count($pushes);
     }
 
     public static function isActive(): bool
@@ -126,6 +195,9 @@ final class RealtimeBatch
         self::$since = null;
         self::$pending = [];
         self::$flusher = null;
+        self::$historical = false;
+        self::$pushes = [];
+        self::$pushFlusher = null;
     }
 
     public static function isCollapsible(string $message): bool
