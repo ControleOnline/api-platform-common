@@ -3,6 +3,7 @@
 namespace ControleOnline\Entity;
 
 use Symfony\Component\Serializer\Attribute\Groups;
+use Symfony\Component\Serializer\Attribute\SerializedName;
 
 use ApiPlatform\Doctrine\Orm\Filter\SearchFilter;
 use ApiPlatform\Metadata\ApiFilter;
@@ -16,6 +17,7 @@ use ControleOnline\Controller\AddAppConfigAction;
 use ControleOnline\Controller\AddAppConfigsAction;
 use ControleOnline\Controller\DiscoveryMainConfigsAction;
 use ControleOnline\Library\Utils\ConfigContext;
+use ControleOnline\Library\Utils\ServerOnlyConfig;
 
 use ControleOnline\Repository\ConfigRepository;
 use Doctrine\ORM\Mapping\Column;
@@ -97,7 +99,7 @@ class Config
     #[Column(name: 'visibility', type: 'string', length: 255, nullable: false)]
     private string $visibility = 'private';
 
-    #[Groups(['config:read', 'config:write'])]
+    #[Groups(['config:write'])]
     #[ApiFilter(filterClass: SearchFilter::class, properties: ['configValue' => 'exact'])]
     #[Column(name: 'config_value', type: 'text', nullable: false)]
     private string $configValue = '';
@@ -159,8 +161,19 @@ class Config
 
     public function setConfigValue(string $configValue): self
     {
+        // A form that posts the marker back did not change the value.
+        if ($configValue === ServerOnlyConfig::MASK) return $this;
+
         $this->configValue = $configValue;
         return $this;
+    }
+
+    /** Value sent by the API; server code reads getConfigValue(). */
+    #[Groups(['config:read'])]
+    #[SerializedName('configValue')]
+    public function getReadableConfigValue(): string
+    {
+        return ServerOnlyConfig::readable($this->configKey, $this->configValue);
     }
 
     public function getConfigValue(): string
