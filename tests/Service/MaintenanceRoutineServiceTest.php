@@ -223,4 +223,31 @@ class MaintenanceRoutineServiceTest extends TestCase
         ]);
         self::assertFalse($disabled[MaintenanceRoutineService::ROUTINE_CLEANUP_EPHEMERAL_INTEGRATIONS]['enabled']);
     }
+
+    public function testTicketAiResumeIsOnByDefaultEveryMinuteButCanBeDisabled(): void
+    {
+        $routine = new class implements MaintenanceRoutineInterface {
+            public function key(): string { return MaintenanceRoutineService::ROUTINE_TICKET_AI_RESUME; }
+            public function title(): string { return 'IA reassume chamado pendente com humano'; }
+            public function description(): string { return ''; }
+            public function run(): array { return ['resumed' => []]; }
+        };
+        $service = new MaintenanceRoutineService(
+            $this->createMock(ConfigService::class),
+            $this->createMock(PeopleRoleService::class),
+            $this->createMock(LogCleanupService::class),
+            null,
+            null,
+            [$routine],
+        );
+
+        $default = $service->normalizeConfiguredRoutines([]);
+        self::assertTrue($default[MaintenanceRoutineService::ROUTINE_TICKET_AI_RESUME]['enabled']);
+        self::assertSame('* * * * *', $default[MaintenanceRoutineService::ROUTINE_TICKET_AI_RESUME]['cronExpression']);
+
+        $disabled = $service->normalizeConfiguredRoutines([
+            MaintenanceRoutineService::ROUTINE_TICKET_AI_RESUME => ['enabled' => false, 'cronExpression' => '* * * * *'],
+        ]);
+        self::assertFalse($disabled[MaintenanceRoutineService::ROUTINE_TICKET_AI_RESUME]['enabled']);
+    }
 }
