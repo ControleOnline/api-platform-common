@@ -14,6 +14,9 @@ class MaintenanceRoutineService
     public const DEFAULT_EPHEMERAL_CLEANUP_CRON = '23 * * * *';
     public const ROUTINE_CLEANUP_OLD_TABLES = 'cleanup_old_tables';
     public const DEFAULT_OLD_TABLES_CLEANUP_CRON = '47 4 * * *';
+    /** AI resumes human-pending requests (api-platform-mcp#214): checked every minute. */
+    public const ROUTINE_TICKET_AI_RESUME = 'ticket_ai_resume';
+    public const DEFAULT_TICKET_AI_RESUME_CRON = '* * * * *';
 
     public function __construct(
         private ConfigService $configService,
@@ -106,6 +109,12 @@ class MaintenanceRoutineService
                 $cronExpression = self::DEFAULT_EPHEMERAL_CLEANUP_CRON;
             }
             // Tables kept by a conversion (integration:table:utf8mb4) must go away on their own (api-platform-common#155).
+            // A customer waiting on a person must not wait for someone to enable the sweep
+            // (api-platform-mcp#214); a tenant can still disable it explicitly.
+            if ($routineKey === self::ROUTINE_TICKET_AI_RESUME && $configuredRoutine === []) {
+                $configuredRoutine = ['enabled' => true];
+                $cronExpression = self::DEFAULT_TICKET_AI_RESUME_CRON;
+            }
             if ($routineKey === self::ROUTINE_CLEANUP_OLD_TABLES && $configuredRoutine === []) {
                 $configuredRoutine = ['enabled' => true];
                 $cronExpression = self::DEFAULT_OLD_TABLES_CLEANUP_CRON;
