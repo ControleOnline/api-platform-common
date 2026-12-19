@@ -6,6 +6,7 @@ use ControleOnline\Entity\PeopleDomain;
 use ControleOnline\Service\DomainService;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -141,6 +142,99 @@ class DomainServiceTest extends TestCase
         );
 
         self::assertSame('loja.jaguncos.com.br', $service->getDomain());
+    }
+
+    public function testGetDomainUsesTheMcpPathDomainOverHeaderOriginAndReferer(): void
+    {
+        $requestStack = new RequestStack();
+        $requestStack->push($this->createRequest(
+            domain: 'loja.jaguncos.com.br',
+            uri: 'https://api.controleonline.com/mcp/app.controleonline.com',
+            origin: 'https://cardapio.jaguncos.com.br',
+            referer: 'https://admin.controleonline.com/mcp',
+        ));
+
+        $service = new DomainService(
+            $this->createStub(EntityManagerInterface::class),
+            $requestStack,
+        );
+
+        self::assertSame('app.controleonline.com', $service->getDomain());
+    }
+
+    public function testGetDomainAcceptsMcpPathDomainWithPortAndTrailingSlash(): void
+    {
+        $requestStack = new RequestStack();
+        $requestStack->push($this->createRequest(
+            uri: 'https://api.controleonline.com/mcp/localhost%3A8081/',
+        ));
+
+        $service = new DomainService(
+            $this->createStub(EntityManagerInterface::class),
+            $requestStack,
+        );
+
+        self::assertSame('localhost:8081', $service->getDomain());
+    }
+
+    #[DataProvider('mcpRootPathProvider')]
+    public function testGetDomainUsesMainDomainOnMcpRootIgnoringHeaderOriginAndReferer(string $path): void
+    {
+        $requestStack = new RequestStack();
+        $requestStack->push($this->createRequest(
+            domain: 'loja.jaguncos.com.br',
+            uri: 'https://api.controleonline.com' . $path,
+            origin: 'https://cardapio.jaguncos.com.br',
+            referer: 'https://admin.controleonline.com/tests-playground',
+        ));
+
+        $service = new DomainService(
+            $this->createStub(EntityManagerInterface::class),
+            $requestStack,
+        );
+
+        self::assertSame('api.controleonline.com', $service->getDomain());
+        self::assertSame($service->getMainDomain(), $service->getDomain());
+    }
+
+    public static function mcpRootPathProvider(): array
+    {
+        return [
+            'without trailing slash' => ['/mcp'],
+            'with trailing slash' => ['/mcp/'],
+        ];
+    }
+
+    public function testGetDomainDoesNotTreatStaticMcpRoutesAsTenant(): void
+    {
+        $requestStack = new RequestStack();
+        $requestStack->push($this->createRequest(
+            domain: 'loja.jaguncos.com.br',
+            uri: 'https://api.controleonline.com/mcp/chat',
+        ));
+
+        $service = new DomainService(
+            $this->createStub(EntityManagerInterface::class),
+            $requestStack,
+        );
+
+        self::assertSame('loja.jaguncos.com.br', $service->getDomain());
+    }
+
+    public function testGetDomainKeepsHeaderResolutionOnNonMcpPathsStartingWithMcp(): void
+    {
+        $requestStack = new RequestStack();
+        $requestStack->push($this->createRequest(
+            uri: 'https://api.controleonline.com/mcpservers/app.controleonline.com',
+            origin: 'https://cardapio.jaguncos.com.br',
+        ));
+
+        $service = new DomainService(
+            $this->createStub(EntityManagerInterface::class),
+            $requestStack,
+        );
+
+        self::assertSame('cardapio.jaguncos.com.br', $service->getDomain());
     }
 
     public function testGetDomainUsesRefererBeforeRequestHostWhenTheAppDomainIsMissing(): void
