@@ -26,7 +26,9 @@ class DomainService
     {
         $request = $this->requestStack->getCurrentRequest();
         $domainSource = $request
-            ? $this->resolveRequestDomain($request) ?? $this->getMainDomain()
+            ? $this->resolveMcpPathDomain($request)
+                ?? $this->resolveRequestDomain($request)
+                ?? $this->getMainDomain()
             : $this->getMainDomain();
 
         $domain = $this->normalizeDomainCandidate($domainSource);
@@ -73,6 +75,35 @@ class DomainService
         }
 
         return null;
+    }
+
+    /**
+     * MCP clients select the tenant through the URL: `/mcp/{appDomain}` uses that
+     * domain and `/mcp` (or `/mcp/`) uses the main domain. On these paths the URL
+     * is authoritative, so `app-domain`, Origin and Referer are intentionally ignored.
+     * A segment that is not a hostname (e.g. the static `/mcp/chat` route) is not a
+     * tenant selector and falls back to the regular request resolution.
+     */
+    private function resolveMcpPathDomain(Request $request): ?string
+    {
+        if (preg_match('#^/mcp(?:/([^/]+))?/?$#', $request->getPathInfo(), $matches) !== 1) {
+            return null;
+        }
+
+        if (!isset($matches[1]) || $matches[1] === '') {
+            return $this->getMainDomain();
+        }
+
+        $domain = $this->normalizeDomainCandidate(urldecode($matches[1]));
+
+        return $domain !== null && $this->looksLikeHostname($domain) ? $domain : null;
+    }
+
+    private function looksLikeHostname(string $domain): bool
+    {
+        return str_contains($domain, '.')
+            || str_contains($domain, ':')
+            || strtolower($domain) === 'localhost';
     }
 
     private function resolvePathDomain(Request $request): ?string
