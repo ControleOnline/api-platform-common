@@ -13,6 +13,7 @@ use ApiPlatform\Metadata\GetCollection;
 use ApiPlatform\Metadata\Post;
 use ApiPlatform\Metadata\Put;
 use ControleOnline\Controller\GetThemeColorsAction;
+use ControleOnline\Library\Theme\ScreenThemeKeys;
 
 use ControleOnline\Repository\ThemeRepository;
 use Doctrine\ORM\Mapping as ORM;
@@ -96,20 +97,26 @@ class Theme
 
     public function getColors(bool $decode = false): mixed
     {
-        return $decode ? (object) json_decode(json_encode($this->colors)) : $this->colors;
+        // Rows not yet migrated may still hold per-screen keys; never expose them (app-community#1460).
+        $colors = ScreenThemeKeys::strip($this->colors);
+        return $decode ? (object) json_decode(json_encode($colors)) : $colors;
     }
 
     public function setColors(array $colors): self
     {
-        $this->colors = $colors;
+        // Per-screen overrides are not part of the theme model anymore (app-community#1460).
+        $this->colors = ScreenThemeKeys::strip($colors);
         return $this;
     }
 
     public function addColors(string $key, mixed $value): self
     {
+        if (ScreenThemeKeys::isScreenKey($key)) {
+            return $this;
+        }
         $colors = $this->getColors(true);
         $colors->$key = $value;
-        $this->colors = (array) $colors;
+        $this->colors = ScreenThemeKeys::strip((array) $colors);
         return $this;
     }
 }
