@@ -1,23 +1,25 @@
 {
-  "version": "1.0.41",
+  "version": "1.0.42",
   "rc": 1,
-  "branch": "rc/1.0.41-rc.1",
-  "baseMaster": "45adcc334f5435f5bdf06299fdc6f93f0a0e900e",
-  "baseTag": "v1.0.40",
+  "branch": "rc/1.0.42-rc.1",
+  "baseMaster": "3967f81faafb2986eb527754fc66ad306539bdd6",
+  "baseTag": "v1.0.41",
+  "baseStaging": "ec0f1e2ddf90990278d7f31938458b9c04247c3c",
   "tasks": [
-    49
+    2164
   ],
-  "taskRepository": "ControleOnline/api-platform-common",
+  "taskRepository": "ControleOnline/app-community",
   "frozen": true,
   "repositories": {
-    "ControleOnline/api-platform-common": "a37d6f20f0704fe1754e4d8e4f80ffba789ffae0"
+    "ControleOnline/api-platform-common": "a798bd1014be239788a00e6102518fe711ebe727"
   },
-  "sourceCommits": {
-    "866ca8cdb": "c6b4273dccd67d8b37a758b115c11c421387a729",
-    "d70bbe3e": "a37d6f20f0704fe1754e4d8e4f80ffba789ffae0"
+  "sources": {
+    "task-2164": "ed07db7"
   },
-  "reviewedSha": "224f12cefb91b731d7f9f256c075df30d83684a9",
+  "preservedTasks": [
+    49
+  ],
   "validation": {
-    "rc1": "#49: DomainService resolve /mcp/{appDomain} para o dominio e /mcp para mainDomain. Delta unico (cherry-pick 866ca8c + d70bbe3) sobre master; DomainService.php e DomainServiceTest.php identicos a 224f12c (QA/Security). DomainServiceTest 16/17 na RC (6/6 /mcp); 1 erro PeopleDomain pre-existente tambem em master (entidade de outro modulo)."
+    "rc1": "Staging (rc/1.0.41-rc.1, já em master v1.0.41) + cherry-pick -x apenas da task app-community#2164 (PR api-platform-common#181 em dev): POST /print/raw enfileira ESC/POS no spool existente (sem tabela nova) e avisa o tablet responsável por WebSocket. PrintServiceRawTest 6/6 (phpunit 12, PHP 8.5). force_deploy: não usado."
   }
 }
