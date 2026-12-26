@@ -52,7 +52,7 @@ jobs:
           rm -rf host/vendor/controleonline/common
           mkdir -p host/vendor/controleonline/common
           tar -C common --exclude=.git -cf - . | tar -C host/vendor/controleonline/common -xf -
-          composer --working-directory=host dump-autoload --no-scripts
+          composer -d host dump-autoload --no-scripts
 
       - name: Run common module test suite
         working-directory: host
