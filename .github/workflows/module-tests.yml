@@ -1,0 +1,59 @@
+name: Module tests
+
+# The common module has no standalone runtime: its tests need the Symfony,
+# Doctrine and PHPUnit packages that the host API installs. This job installs
+# the public api-community host for the target branch, swaps the reviewed
+# common checkout into vendor/controleonline/common and runs the module suite
+# with the module's own phpunit.xml.dist (app-community#2191).
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, staging, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: module-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phpunit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout common module
+        uses: actions/checkout@v5
+        with:
+          path: common
+
+      - name: Checkout api-community host
+        uses: actions/checkout@v5
+        with:
+          repository: ControleOnline/api-community
+          ref: ${{ github.base_ref || 'dev' }}
+          path: host
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+          tools: composer:v2
+
+      - name: Install host packages
+        working-directory: host
+        run: composer install --no-interaction --no-progress --prefer-dist --no-scripts
+
+      - name: Swap reviewed common module into the host
+        run: |
+          set -eu
+          rm -rf host/vendor/controleonline/common
+          mkdir -p host/vendor/controleonline/common
+          tar -C common --exclude=.git -cf - . | tar -C host/vendor/controleonline/common -xf -
+          composer --working-directory=host dump-autoload --no-scripts
+
+      - name: Run common module test suite
+        working-directory: host
+        run: vendor/bin/phpunit -c vendor/controleonline/common/phpunit.xml.dist
