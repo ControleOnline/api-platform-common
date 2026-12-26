@@ -1,25 +1,27 @@
 {
-  "version": "1.0.42",
+  "version": "1.0.43",
   "rc": 1,
-  "branch": "rc/1.0.42-rc.1",
+  "branch": "rc/1.0.43-rc.1",
   "baseMaster": "3967f81faafb2986eb527754fc66ad306539bdd6",
   "baseTag": "v1.0.41",
-  "baseStaging": "ec0f1e2ddf90990278d7f31938458b9c04247c3c",
+  "baseStaging": "73f33d1323c1d3b926d526dad666cac2d12a07fd",
   "tasks": [
-    2164
+    2191
   ],
   "taskRepository": "ControleOnline/app-community",
   "frozen": true,
   "repositories": {
-    "ControleOnline/api-platform-common": "a798bd1014be239788a00e6102518fe711ebe727"
+    "ControleOnline/api-platform-common": "b580c5504ffbba32fb69317dd27da69b1f50f989"
   },
   "sources": {
-    "task-2164": "ed07db7"
+    "pr-183": "ad13c989",
+    "pr-185": "d04d2126"
   },
   "preservedTasks": [
+    2164,
     49
   ],
   "validation": {
-    "rc1": "Staging (rc/1.0.41-rc.1, já em master v1.0.41) + cherry-pick -x apenas da task app-community#2164 (PR api-platform-common#181 em dev): POST /print/raw enfileira ESC/POS no spool existente (sem tabela nova) e avisa o tablet responsável por WebSocket. PrintServiceRawTest 6/6 (phpunit 12, PHP 8.5). force_deploy: não usado."
+    "rc1": "Staging (rc/1.0.42-rc.1, app-community#2164 preserved) + cherry-pick -x of the non-merge commits of PRs #183 and #185 (app-community#2191). Touched files blob-identical to origin/dev. TranslateServiceTest 10/10 on dev CI run 51919390651. force_deploy: not used."
   }
 }
