@@ -21,6 +21,7 @@ class PrintService
     private string $displayDeviceType = 'DISPLAY';
     private string $networkPrinterProtocol = 'network-ip-raw';
     private string $pdvPrinterProtocol = 'pdv-text';
+    public const RAW_MAX_BYTES = 4194304;
     private string $networkCutMarker = '[__PRINT_CUT__]';
     private string $networkCutCommand = "\x1D\x56\x00";
     private string $networkCutSpacing = "\n\n\n";
@@ -104,6 +105,51 @@ class PrintService
             $connection->rollBack();
             throw $exception;
         }
+    }
+
+    /**
+     * Queues ready-made ESC/POS bytes (a rasterized label, for example) for a printer, with the
+     * same spool, WebSocket push and ack the order prints use (app-community#2164). The push goes
+     * to the device that manages the printer (Bluetooth/USB tablet or IP print manager).
+     */
+    public function addRawToSpool(
+        string $printerDeviceId,
+        People $provider,
+        string $contentBase64,
+        ?string $type = null
+    ): Spool {
+        $binary = base64_decode(preg_replace('/\s+/', '', $contentBase64) ?? '', true);
+        if ($binary === false || $binary === '') {
+            throw new \InvalidArgumentException('Raw print content must be non-empty base64.');
+        }
+        if (strlen($binary) > self::RAW_MAX_BYTES) {
+            throw new \InvalidArgumentException('Raw print content is too large; send one label per job.');
+        }
+
+        $printer = $this->entityManager->getRepository(Device::class)->findOneBy([
+            'device' => trim($printerDeviceId),
+        ]);
+        if (!$printer instanceof Device) {
+            throw new \InvalidArgumentException('Printer device not found.');
+        }
+
+        $printerType = trim((string) $type) !== ''
+            ? $this->normalizeDeviceType($type)
+            : $this->resolvePrinterDeviceType($printer, $provider);
+        if (
+            !in_array($printerType, [$this->printDeviceType, $this->printerDeviceType], true) ||
+            !$this->deviceService->findDeviceConfig($printer, $provider, $printerType) instanceof DeviceConfig
+        ) {
+            throw new \InvalidArgumentException('Device is not a printer of this company.');
+        }
+
+        return $this->addToSpool(
+            $printer,
+            $provider,
+            base64_encode($binary),
+            ['printProtocol' => $this->networkPrinterProtocol, 'type' => $printerType, 'raw' => true],
+            $this->resolveNotificationDevice($printer, $provider, null, $printerType)
+        );
     }
 
     public function generatePrintData(Device $device, People $provider, ?array $aditionalData = []): Spool
