@@ -472,7 +472,18 @@ class TranslateService
             return '';
         }
 
-        $message = preg_replace('/([a-z])([A-Z])/u', '$1 $2', $key);
+        $trimmedKey = trim($key);
+
+        // A key with whitespace is already human text (pt-BR sentence used as key, e.g.
+        // "App e avisos"). Title Case would save "App E Avisos" as the default row, so keep the
+        // text and only raise its first letter, the same as the app's formatMessage
+        // (app-community#2191). Identifier keys (camelCase/snake_case) keep the Title Case label.
+        if (preg_match('/\s/u', $trimmedKey) === 1) {
+            return mb_strtoupper(mb_substr($trimmedKey, 0, 1, 'UTF-8'), 'UTF-8')
+                . mb_substr($trimmedKey, 1, null, 'UTF-8');
+        }
+
+        $message = preg_replace('/([a-z])([A-Z])/u', '$1 $2', $trimmedKey);
         $message = str_replace(['_', '-'], ' ', $message);
 
         return mb_convert_case(trim((string) $message), MB_CASE_TITLE, 'UTF-8');
