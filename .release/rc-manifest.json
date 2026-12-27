@@ -1,27 +1,27 @@
 {
-  "version": "1.0.43",
+  "version": "1.0.44",
   "rc": 1,
-  "branch": "rc/1.0.43-rc.1",
+  "branch": "rc/1.0.44-rc.1",
   "baseMaster": "3967f81faafb2986eb527754fc66ad306539bdd6",
   "baseTag": "v1.0.41",
-  "baseStaging": "73f33d1323c1d3b926d526dad666cac2d12a07fd",
+  "baseStaging": "5878783925148294c2c44e2492a8ebae7608178b",
   "tasks": [
-    2191
+    2128
   ],
   "taskRepository": "ControleOnline/app-community",
   "frozen": true,
   "repositories": {
-    "ControleOnline/api-platform-common": "b580c5504ffbba32fb69317dd27da69b1f50f989"
+    "ControleOnline/api-platform-common": "426a0d5a44e5543a3ca36097c808fc9b27b77cf2"
   },
   "sources": {
-    "pr-183": "ad13c989",
-    "pr-185": "d04d2126"
+    "pr-188": "e0491530"
   },
   "preservedTasks": [
+    2191,
     2164,
     49
   ],
   "validation": {
-    "rc1": "Staging (rc/1.0.42-rc.1, app-community#2164 preserved) + cherry-pick -x of the non-merge commits of PRs #183 and #185 (app-community#2191). Touched files blob-identical to origin/dev. TranslateServiceTest 10/10 on dev CI run 51919390651. force_deploy: not used."
+    "rc1": "Staging (rc/1.0.43-rc.1, app-community#2191/#2164/#49 preserved) + cherry-pick -x of e0491530 (PR #188, app-community#2128): migrations/Version20261227120000.php blob-identical to the dev merge 830df750. QA/Security accepted. force_deploy: not used."
   }
 }
