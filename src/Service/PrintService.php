@@ -9,6 +9,7 @@ use ControleOnline\Entity\People;
 use ControleOnline\Entity\Spool;
 use ControleOnline\Entity\User;
 use ControleOnline\Service\Client\WebsocketClient;
+use ControleOnline\Service\IntegrationService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface
 as Security;
@@ -40,6 +41,7 @@ class PrintService
         private DeviceService $deviceService,
         private Security $security,
         private WebsocketClient $websocketClient,
+        private ?IntegrationService $integrationService = null,
     ) {
         self::$logger = $loggerService->getLogger('print');
     }
@@ -488,7 +490,33 @@ class PrintService
             ? $notificationDevice
             : $this->resolveNotificationDevice($printer, $provider);
         $this->websocketClient->push($targetNotificationDevice, json_encode($data));
+        $this->queuePrintWakeUp($targetNotificationDevice, $spool, $printer);
 
         return $spool;
+    }
+
+    /**
+     * Also wakes the printing device by Firebase (api-platform-common#192): a "print.spool" PushNotification
+     * that the integration worker sends as a data-only FCM message, so the background service prints even with
+     * the app closed. The WebSocket push above stays as is; a failure here never blocks the spool.
+     */
+    private function queuePrintWakeUp(Device $targetNotificationDevice, Spool $spool, Device $printer): void
+    {
+        if (!$this->integrationService instanceof IntegrationService) {
+            return;
+        }
+
+        try {
+            $this->integrationService->addIntegration((string) json_encode([
+                'event' => 'print.spool',
+                'spoolId' => $spool->getId(),
+                'device' => $printer->getDevice(),
+            ]), 'PushNotification', $targetNotificationDevice);
+        } catch (\Throwable $exception) {
+            self::$logger->warning('Print wake-up push not queued', [
+                'spoolId' => $spool->getId(),
+                'class' => $exception::class,
+            ]);
+        }
     }
 }
