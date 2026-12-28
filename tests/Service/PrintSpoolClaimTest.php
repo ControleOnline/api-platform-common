@@ -35,7 +35,7 @@ class PrintSpoolClaimTest extends TestCase
         $this->row = ['status' => self::OPEN, 'at' => null, 'by' => null];
     }
 
-    private function status(int $id): Status
+    private function statusWithId(int $id): Status
     {
         $status = $this->createMock(Status::class);
         $status->method('getId')->willReturn($id);
@@ -88,7 +88,7 @@ class PrintSpoolClaimTest extends TestCase
         $loggerService->method('getLogger')->willReturn($this->createMock(LoggerInterface::class));
         $statusService = $this->createMock(StatusService::class);
         $statusService->method('discoveryStatus')->willReturnCallback(
-            fn($real) => $this->status($real === 'printing' ? self::PRINTING : self::OPEN)
+            fn($real) => $this->statusWithId($real === 'printing' ? self::PRINTING : self::OPEN)
         );
 
         return new PrintService(
