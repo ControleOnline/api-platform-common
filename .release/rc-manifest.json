@@ -1,24 +1,25 @@
 {
-  "version": "1.0.45",
+  "version": "1.0.46",
   "rc": 1,
-  "branch": "rc/1.0.45-rc.1",
-  "baseMaster": "28d384e06ee2eaa2eac3cda5f1fc49e353e0fdd0",
+  "branch": "rc/1.0.46-rc.1",
+  "baseMaster": "329b91c2bf64c886a588e428bd5343703d19f7a8",
   "tasks": [
-    192
+    196
   ],
   "coveredIssues": [
-    "ControleOnline/api-platform-common#192"
+    "ControleOnline/api-platform-common#196"
   ],
   "taskRepository": "ControleOnline/api-platform-common",
   "frozen": true,
   "repositories": {
-    "ControleOnline/api-platform-common": "28d384e06ee2eaa2eac3cda5f1fc49e353e0fdd0"
+    "ControleOnline/api-platform-common": "329b91c2bf64c886a588e428bd5343703d19f7a8"
   },
   "sources": {
-    "task-192": [
-      "89fc1e7"
+    "task-196": [
+      "1170755",
+      "c22bdb9"
     ]
   },
-  "validation": "master + cherry-pick -x dos commits da task (Firebase acorda o serviço de impressão). QA e Security aceitos (CON-1681/1682, CON-1690). CI verde no PR da task.",
+  "validation": "master + cherry-pick -x dos commits da task (spool pendente / print.request / fill / fail). Security aprovou a lógica (CON-1721); merge autorizado pelo dono em 28/12 sem nova revisão. CI phpunit verde no PR #197.",
   "force_deploy": true
 }
