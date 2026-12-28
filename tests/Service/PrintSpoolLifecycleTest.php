@@ -26,7 +26,7 @@ class PrintSpoolLifecycleTest extends TestCase
     /** @var array<string, Status> */
     private array $statuses = [];
 
-    private function status(string $name): Status
+    private function spoolStatus(string $name): Status
     {
         return $this->statuses[$name] ??= $this->createMock(Status::class);
     }
@@ -49,7 +49,7 @@ class PrintSpoolLifecycleTest extends TestCase
 
         $statusService = $this->createMock(StatusService::class);
         $statusService->method('discoveryStatus')->willReturnCallback(
-            fn($realStatus, $name, $context) => $this->status($context . ':' . $realStatus . ':' . $name)
+            fn($realStatus, $name, $context) => $this->spoolStatus($context . ':' . $realStatus . ':' . $name)
         );
 
         $fileService ??= $this->createMock(FileService::class);
@@ -96,7 +96,7 @@ class PrintSpoolLifecycleTest extends TestCase
         $spool = $this->service($this->printer(), $websocket, $fileService)
             ->createPendingRawSpool('AA:BB', $this->createMock(People::class));
 
-        self::assertSame($this->status('print:pending:pending'), $spool->getStatus());
+        self::assertSame($this->spoolStatus('print:pending:pending'), $spool->getStatus());
     }
 
     public function testWorkerFillsThePendingSpoolOpensItAndTellsTheDevice(): void
@@ -114,22 +114,22 @@ class PrintSpoolLifecycleTest extends TestCase
         $spool = new Spool();
         $spool->setDevice($printer);
         $spool->setFile($file);
-        $spool->setStatus($this->status('print:pending:pending'));
+        $spool->setStatus($this->spoolStatus('print:pending:pending'));
 
         $service->fillRawSpool($spool, $this->createMock(People::class), base64_encode("\x1b@label"));
 
-        self::assertSame($this->status('print:open:open'), $spool->getStatus());
+        self::assertSame($this->spoolStatus('print:open:open'), $spool->getStatus());
     }
 
     public function testFailedJobStaysInTheQueueAsErrorAndIsNotOpen(): void
     {
         $service = $this->service($this->printer());
         $spool = new Spool();
-        $spool->setStatus($this->status('print:pending:pending'));
+        $spool->setStatus($this->spoolStatus('print:pending:pending'));
 
         $service->failSpool($spool);
 
-        self::assertSame($this->status('print:pending:error'), $spool->getStatus());
+        self::assertSame($this->spoolStatus('print:pending:error'), $spool->getStatus());
     }
 
     public function testPendingSpoolRefusesADeviceThatIsNotAPrinter(): void
@@ -141,13 +141,13 @@ class PrintSpoolLifecycleTest extends TestCase
     public function testEmptyJobNeverOpensTheSpool(): void
     {
         $spool = new Spool();
-        $spool->setStatus($this->status('print:pending:pending'));
+        $spool->setStatus($this->spoolStatus('print:pending:pending'));
 
         $this->expectException(\InvalidArgumentException::class);
         try {
             $this->service($this->printer())->fillRawSpool($spool, $this->createMock(People::class), '');
         } finally {
-            self::assertSame($this->status('print:pending:pending'), $spool->getStatus());
+            self::assertSame($this->spoolStatus('print:pending:pending'), $spool->getStatus());
         }
     }
 }
