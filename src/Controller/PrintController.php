@@ -68,4 +68,47 @@ class PrintController extends AbstractController
             return new JsonResponse($this->hydratorService->error($e));
         }
     }
+
+    /** Body: {device}. 200 = this device owns the job and must print it; 409 = someone else has it. */
+    #[Route('/spools/{id}/claim', name: "spool_claim", methods: ["POST"], requirements: ['id' => '\d+'])]
+    #[Security("is_granted('ROLE_HUMAN')")]
+    public function claim(Spool $spool, Request $request): JsonResponse
+    {
+        $claimer = $this->claimer($request);
+        if ($claimer === '') {
+            return new JsonResponse(['error' => 'device is required.'], Response::HTTP_BAD_REQUEST);
+        }
+        try {
+            if ($this->printService->claimSpool($spool, $claimer)) {
+                return new JsonResponse(['success' => true, 'claimed' => true], Response::HTTP_OK);
+            }
+            return new JsonResponse(['success' => false, 'claimed' => false], Response::HTTP_CONFLICT);
+        } catch (Exception $e) {
+            return new JsonResponse($this->hydratorService->error($e));
+        }
+    }
+
+    /** Body: {device}. Returns the reserved spool to the queue (print failed). */
+    #[Route('/spools/{id}/release', name: "spool_release", methods: ["POST"], requirements: ['id' => '\d+'])]
+    #[Security("is_granted('ROLE_HUMAN')")]
+    public function release(Spool $spool, Request $request): JsonResponse
+    {
+        $claimer = $this->claimer($request);
+        if ($claimer === '') {
+            return new JsonResponse(['error' => 'device is required.'], Response::HTTP_BAD_REQUEST);
+        }
+        try {
+            $released = $this->printService->releaseSpool($spool, $claimer);
+            return new JsonResponse(['success' => true, 'released' => $released], Response::HTTP_OK);
+        } catch (Exception $e) {
+            return new JsonResponse($this->hydratorService->error($e));
+        }
+    }
+
+    private function claimer(Request $request): string
+    {
+        $payload = json_decode((string) $request->getContent(), true);
+        $device = is_array($payload) ? ($payload['device'] ?? '') : '';
+        return is_scalar($device) ? trim((string) $device) : '';
+    }
 }
