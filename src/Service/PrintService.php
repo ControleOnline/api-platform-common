@@ -23,6 +23,10 @@ class PrintService
     private string $networkPrinterProtocol = 'network-ip-raw';
     private string $pdvPrinterProtocol = 'pdv-text';
     public const RAW_MAX_BYTES = 4194304;
+    public const SPOOL_PENDING = 'pending';
+    public const SPOOL_ERROR = 'error';
+    public const PRINT_REQUEST_EVENT = 'print.request';
+    public const PRINT_SPOOL_EVENT = 'print.spool';
     private string $networkCutMarker = '[__PRINT_CUT__]';
     private string $networkCutCommand = "\x1D\x56\x00";
     private string $networkCutSpacing = "\n\n\n";
@@ -120,6 +124,90 @@ class PrintService
         string $contentBase64,
         ?string $type = null
     ): Spool {
+        $binary = $this->decodeRawContent($contentBase64);
+        [$printer, $printerType] = $this->resolveRawPrinter($printerDeviceId, $provider, $type);
+
+        return $this->addToSpool(
+            $printer,
+            $provider,
+            base64_encode($binary),
+            ['printProtocol' => $this->networkPrinterProtocol, 'type' => $printerType, 'raw' => true],
+            $this->resolveNotificationDevice($printer, $provider, null, $printerType)
+        );
+    }
+
+    /**
+     * A print request answered at once (api-platform-common#196, api-platform-integration#594): the spool exists as
+     * "pending" with no content yet, and the printing device is told by Firebase ("print.request") that work is on
+     * the way. The background service only prints "open" spools, so a pending one is never printed.
+     */
+    public function createPendingRawSpool(string $printerDeviceId, People $provider, ?string $type = null): Spool
+    {
+        [$printer, $printerType] = $this->resolveRawPrinter($printerDeviceId, $provider, $type);
+        $user = $this->security->getToken()?->getUser();
+        $fileOwner = $user instanceof User ? $user->getPeople() : $provider;
+
+        $spool = new Spool();
+        $spool->setDevice($printer);
+        $spool->setStatus($this->statusService->discoveryStatus(self::SPOOL_PENDING, self::SPOOL_PENDING, 'print'));
+        $spool->setFile($this->fileService->addFile($fileOwner, '', 'print', 'print', 'text', 'txt'));
+        if ($user instanceof User) {
+            $spool->setUser($user);
+        }
+        $this->entityManager->persist($spool);
+        $this->entityManager->flush();
+
+        $this->queuePrintEvent(
+            self::PRINT_REQUEST_EVENT,
+            $this->resolveNotificationDevice($printer, $provider, null, $printerType),
+            $spool,
+            $printer
+        );
+
+        return $spool;
+    }
+
+    /** The worker built the job of a pending spool: the content goes in, the spool opens and the device is told. */
+    public function fillRawSpool(Spool $spool, People $provider, string $contentBase64): Spool
+    {
+        $binary = $this->decodeRawContent($contentBase64);
+        $printer = $spool->getDevice();
+        $printerType = $this->resolvePrinterDeviceType($printer, $provider);
+
+        $spool->getFile()->setContent(base64_encode($binary));
+        $spool->setStatus($this->statusService->discoveryStatus('open', 'open', 'print'));
+        $this->entityManager->flush();
+
+        $target = $this->resolveNotificationDevice($printer, $provider, null, $printerType);
+        $this->websocketClient->push($target, (string) json_encode([
+            'action' => 'print',
+            'store' => 'print',
+            'spoolId' => $spool->getId(),
+            'spool' => '/spools/' . $spool->getId(),
+            'device' => $printer->getDevice(),
+            'deviceId' => $printer->getId(),
+            'deviceType' => $printerType,
+            'printProtocol' => $this->networkPrinterProtocol,
+            'type' => $printerType,
+            'raw' => true,
+        ]));
+        $this->queuePrintEvent(self::PRINT_SPOOL_EVENT, $target, $spool, $printer);
+
+        return $spool;
+    }
+
+    /** The job of a pending spool could not be built: it stays in the queue as "error" (real status pending, like the
+     * integration errors) and is never printed, since the device only prints "open" spools. */
+    public function failSpool(Spool $spool): Spool
+    {
+        $spool->setStatus($this->statusService->discoveryStatus(self::SPOOL_PENDING, self::SPOOL_ERROR, 'print'));
+        $this->entityManager->flush();
+
+        return $spool;
+    }
+
+    private function decodeRawContent(string $contentBase64): string
+    {
         $binary = base64_decode(preg_replace('/\s+/', '', $contentBase64) ?? '', true);
         if ($binary === false || $binary === '') {
             throw new \InvalidArgumentException('Raw print content must be non-empty base64.');
@@ -128,6 +216,12 @@ class PrintService
             throw new \InvalidArgumentException('Raw print content is too large; send one label per job.');
         }
 
+        return $binary;
+    }
+
+    /** @return array{0: Device, 1: string} */
+    private function resolveRawPrinter(string $printerDeviceId, People $provider, ?string $type): array
+    {
         $printer = $this->entityManager->getRepository(Device::class)->findOneBy([
             'device' => trim($printerDeviceId),
         ]);
@@ -145,13 +239,7 @@ class PrintService
             throw new \InvalidArgumentException('Device is not a printer of this company.');
         }
 
-        return $this->addToSpool(
-            $printer,
-            $provider,
-            base64_encode($binary),
-            ['printProtocol' => $this->networkPrinterProtocol, 'type' => $printerType, 'raw' => true],
-            $this->resolveNotificationDevice($printer, $provider, null, $printerType)
-        );
+        return [$printer, (string) $printerType];
     }
 
     public function generatePrintData(Device $device, People $provider, ?array $aditionalData = []): Spool
@@ -490,7 +578,7 @@ class PrintService
             ? $notificationDevice
             : $this->resolveNotificationDevice($printer, $provider);
         $this->websocketClient->push($targetNotificationDevice, json_encode($data));
-        $this->queuePrintWakeUp($targetNotificationDevice, $spool, $printer);
+        $this->queuePrintEvent(self::PRINT_SPOOL_EVENT, $targetNotificationDevice, $spool, $printer);
 
         return $spool;
     }
@@ -500,7 +588,7 @@ class PrintService
      * that the integration worker sends as a data-only FCM message, so the background service prints even with
      * the app closed. The WebSocket push above stays as is; a failure here never blocks the spool.
      */
-    private function queuePrintWakeUp(Device $targetNotificationDevice, Spool $spool, Device $printer): void
+    private function queuePrintEvent(string $event, Device $targetNotificationDevice, Spool $spool, Device $printer): void
     {
         if (!$this->integrationService instanceof IntegrationService) {
             return;
@@ -508,7 +596,7 @@ class PrintService
 
         try {
             $this->integrationService->addIntegration((string) json_encode([
-                'event' => 'print.spool',
+                'event' => $event,
                 'spoolId' => $spool->getId(),
                 'device' => $printer->getDevice(),
             ]), 'PushNotification', $targetNotificationDevice);
