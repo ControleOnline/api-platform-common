@@ -1,27 +1,24 @@
 {
-  "version": "1.0.44",
+  "version": "1.0.45",
   "rc": 1,
-  "branch": "rc/1.0.44-rc.1",
-  "baseMaster": "3967f81faafb2986eb527754fc66ad306539bdd6",
-  "baseTag": "v1.0.41",
-  "baseStaging": "5878783925148294c2c44e2492a8ebae7608178b",
+  "branch": "rc/1.0.45-rc.1",
+  "baseMaster": "28d384e06ee2eaa2eac3cda5f1fc49e353e0fdd0",
   "tasks": [
-    2128
+    192
   ],
-  "taskRepository": "ControleOnline/app-community",
+  "coveredIssues": [
+    "ControleOnline/api-platform-common#192"
+  ],
+  "taskRepository": "ControleOnline/api-platform-common",
   "frozen": true,
   "repositories": {
-    "ControleOnline/api-platform-common": "426a0d5a44e5543a3ca36097c808fc9b27b77cf2"
+    "ControleOnline/api-platform-common": "28d384e06ee2eaa2eac3cda5f1fc49e353e0fdd0"
   },
   "sources": {
-    "pr-188": "e0491530"
+    "task-192": [
+      "89fc1e7"
+    ]
   },
-  "preservedTasks": [
-    2191,
-    2164,
-    49
-  ],
-  "validation": {
-    "rc1": "Staging (rc/1.0.43-rc.1, app-community#2191/#2164/#49 preserved) + cherry-pick -x of e0491530 (PR #188, app-community#2128): migrations/Version20261227120000.php blob-identical to the dev merge 830df750. QA/Security accepted. force_deploy: not used."
-  }
+  "validation": "master + cherry-pick -x dos commits da task (Firebase acorda o serviço de impressão). QA e Security aceitos (CON-1681/1682, CON-1690). CI verde no PR da task.",
+  "force_deploy": true
 }
