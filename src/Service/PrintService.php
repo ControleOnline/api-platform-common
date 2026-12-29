@@ -25,6 +25,11 @@ class PrintService
     public const RAW_MAX_BYTES = 4194304;
     public const SPOOL_PENDING = 'pending';
     public const SPOOL_ERROR = 'error';
+    public const SPOOL_OPEN = 'open';
+    /** Reserved by one device that is printing it; never matches the realStatus=open filter. */
+    public const SPOOL_PRINTING = 'printing';
+    /** A device that reserved a spool and never confirmed (app died) loses the reservation after this. */
+    public const SPOOL_CLAIM_TTL_SECONDS = 180;
     public const PRINT_REQUEST_EVENT = 'print.request';
     public const PRINT_SPOOL_EVENT = 'print.spool';
     private string $networkCutMarker = '[__PRINT_CUT__]';
@@ -111,6 +116,61 @@ class PrintService
             $connection->rollBack();
             throw $exception;
         }
+    }
+
+    /**
+     * Atomic reservation of an open spool (UPDATE ... WHERE status = open). Only one caller wins; the
+     * others get false (HTTP 409). The same claimer asking again keeps the reservation (retry safe).
+     * The reservation expires after SPOOL_CLAIM_TTL_SECONDS and the spool goes back to open.
+     */
+    public function claimSpool(Spool $spool, string $claimer): bool
+    {
+        $claimer = substr(trim($claimer), 0, 64);
+        $connection = $this->entityManager->getConnection();
+        $open = $this->statusService->discoveryStatus(self::SPOOL_OPEN, self::SPOOL_OPEN, 'print');
+        $printing = $this->statusService->discoveryStatus(self::SPOOL_PRINTING, self::SPOOL_PRINTING, 'print');
+        $now = (new \DateTimeImmutable('now'))->format('Y-m-d H:i:s');
+
+        $this->releaseStaleClaims();
+
+        $won = $connection->executeStatement(
+            'UPDATE spool SET status_id = :printing, claimed_at = :now, claimed_by = :by WHERE id = :id AND status_id = :open',
+            ['printing' => $printing->getId(), 'now' => $now, 'by' => $claimer, 'id' => $spool->getId(), 'open' => $open->getId()]
+        );
+        if ($won > 0) {
+            return true;
+        }
+
+        // Same device retrying (lost response): still its reservation.
+        return (int) $connection->executeStatement(
+            'UPDATE spool SET claimed_at = :now WHERE id = :id AND status_id = :printing AND claimed_by = :by',
+            ['now' => $now, 'id' => $spool->getId(), 'printing' => $printing->getId(), 'by' => $claimer]
+        ) > 0;
+    }
+
+    /** The device could not print (error): the spool goes back to the queue right away. */
+    public function releaseSpool(Spool $spool, string $claimer): bool
+    {
+        $open = $this->statusService->discoveryStatus(self::SPOOL_OPEN, self::SPOOL_OPEN, 'print');
+        $printing = $this->statusService->discoveryStatus(self::SPOOL_PRINTING, self::SPOOL_PRINTING, 'print');
+
+        return (int) $this->entityManager->getConnection()->executeStatement(
+            'UPDATE spool SET status_id = :open, claimed_at = NULL, claimed_by = NULL WHERE id = :id AND status_id = :printing AND claimed_by = :by',
+            ['open' => $open->getId(), 'id' => $spool->getId(), 'printing' => $printing->getId(), 'by' => substr(trim($claimer), 0, 64)]
+        ) > 0;
+    }
+
+    /** Reservations nobody confirmed within the TTL go back to open (light UPDATE, run before reads/claims). */
+    public function releaseStaleClaims(): int
+    {
+        $open = $this->statusService->discoveryStatus(self::SPOOL_OPEN, self::SPOOL_OPEN, 'print');
+        $printing = $this->statusService->discoveryStatus(self::SPOOL_PRINTING, self::SPOOL_PRINTING, 'print');
+        $limit = (new \DateTimeImmutable('now'))->modify('-' . self::SPOOL_CLAIM_TTL_SECONDS . ' seconds')->format('Y-m-d H:i:s');
+
+        return (int) $this->entityManager->getConnection()->executeStatement(
+            'UPDATE spool SET status_id = :open, claimed_at = NULL, claimed_by = NULL WHERE status_id = :printing AND (claimed_at IS NULL OR claimed_at < :limit)',
+            ['open' => $open->getId(), 'printing' => $printing->getId(), 'limit' => $limit]
+        );
     }
 
     /**
