@@ -1,14 +1,14 @@
 {
-  "version": "1.0.47",
+  "version": "1.0.48",
   "rc": 1,
-  "branch": "rc/1.0.47-rc.1",
-  "baseMaster": "286f3dd54a91c670258cd5c8ee9c2a23a4a1c375",
-  "tasks": [200],
-  "coveredIssues": ["ControleOnline/api-platform-common#200"],
+  "branch": "rc/1.0.48-rc.1",
+  "baseMaster": "d04a1fa92b4127f1860c87ebeb255496134148ce",
+  "tasks": [196],
+  "coveredIssues": ["ControleOnline/api-platform-common#196"],
   "taskRepository": "ControleOnline/api-platform-common",
   "frozen": true,
-  "repositories": {"ControleOnline/api-platform-common": "286f3dd54a91c670258cd5c8ee9c2a23a4a1c375"},
-  "sources": {"task-200": ["f2aa879"]},
-  "validation": "master + cherry-pick -x do PR #201 (claim atômico do spool: POST /spools/{id}/claim e /release, reserva vencida em 3 min, migration Version20261228120000). PrintSpoolClaimTest verde no CI. Urgente: etiqueta dupla com dois aparelhos na mesma impressora (Kim, 28/12).",
+  "repositories": {"ControleOnline/api-platform-common": "d04a1fa92b4127f1860c87ebeb255496134148ce"},
+  "sources": {"task-196": ["2e0f168"]},
+  "validation": "master (v1.0.47, já com o claim atômico da #200) + cherry-pick -x do refactor 2e0f168 (PR #203): extrai RawSpoolService, SpoolClaimService, PrintDeviceResolver e PrintEventNotifier do PrintService, mesma API pública. Arquivos de src/Service/Print* idênticos a task-196. QA e Security aceitos em 2e0f168 (#196). A primeira entrega da #196 já saiu na v1.0.46.",
   "force_deploy": true
 }
