@@ -76,6 +76,14 @@ class Spool
     #[Groups(['spool_item:read', 'spool:read', 'spool:write'])]
     private $file;
 
+    /** When the printing device reserved the spool (status "printing"); null while it is open. */
+    #[ORM\Column(name: 'claimed_at', type: 'datetime', nullable: true)]
+    private $claimedAt;
+
+    /** Device id (Device::getDevice or numeric id) that reserved the spool. */
+    #[ORM\Column(name: 'claimed_by', type: 'string', length: 64, nullable: true)]
+    private $claimedBy;
+
     public function __construct()
     {
         $this->registerDate = new DateTime('now');
@@ -145,6 +153,28 @@ class Spool
     {
         $this->device = $device;
 
+        return $this;
+    }
+
+    public function getClaimedAt(): ?\DateTimeInterface
+    {
+        return $this->claimedAt;
+    }
+
+    public function setClaimedAt(?\DateTimeInterface $claimedAt): self
+    {
+        $this->claimedAt = $claimedAt;
+        return $this;
+    }
+
+    public function getClaimedBy(): ?string
+    {
+        return $this->claimedBy;
+    }
+
+    public function setClaimedBy(?string $claimedBy): self
+    {
+        $this->claimedBy = $claimedBy;
         return $this;
     }
 }

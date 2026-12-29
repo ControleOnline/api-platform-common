@@ -1,25 +1,14 @@
 {
-  "version": "1.0.46",
+  "version": "1.0.47",
   "rc": 1,
-  "branch": "rc/1.0.46-rc.1",
-  "baseMaster": "329b91c2bf64c886a588e428bd5343703d19f7a8",
-  "tasks": [
-    196
-  ],
-  "coveredIssues": [
-    "ControleOnline/api-platform-common#196"
-  ],
+  "branch": "rc/1.0.47-rc.1",
+  "baseMaster": "286f3dd54a91c670258cd5c8ee9c2a23a4a1c375",
+  "tasks": [200],
+  "coveredIssues": ["ControleOnline/api-platform-common#200"],
   "taskRepository": "ControleOnline/api-platform-common",
   "frozen": true,
-  "repositories": {
-    "ControleOnline/api-platform-common": "329b91c2bf64c886a588e428bd5343703d19f7a8"
-  },
-  "sources": {
-    "task-196": [
-      "1170755",
-      "c22bdb9"
-    ]
-  },
-  "validation": "master + cherry-pick -x dos commits da task (spool pendente / print.request / fill / fail). Security aprovou a lógica (CON-1721); merge autorizado pelo dono em 28/12 sem nova revisão. CI phpunit verde no PR #197.",
+  "repositories": {"ControleOnline/api-platform-common": "286f3dd54a91c670258cd5c8ee9c2a23a4a1c375"},
+  "sources": {"task-200": ["f2aa879"]},
+  "validation": "master + cherry-pick -x do PR #201 (claim atômico do spool: POST /spools/{id}/claim e /release, reserva vencida em 3 min, migration Version20261228120000). PrintSpoolClaimTest verde no CI. Urgente: etiqueta dupla com dois aparelhos na mesma impressora (Kim, 28/12).",
   "force_deploy": true
 }
