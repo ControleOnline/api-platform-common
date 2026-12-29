@@ -10,28 +10,34 @@ use ControleOnline\Entity\Spool;
 use ControleOnline\Entity\User;
 use ControleOnline\Service\Client\WebsocketClient;
 use ControleOnline\Service\IntegrationService;
+use ControleOnline\Service\Print\PrintDeviceResolver;
+use ControleOnline\Service\Print\PrintEventNotifier;
+use ControleOnline\Service\Print\RawSpoolService;
+use ControleOnline\Service\Print\SpoolClaimService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface
 as Security;
 
+/**
+ * Builds order print jobs and queues spools. Device-type lookups, the raw spool lifecycle, the spool
+ * reservation and the Firebase wake-up live in ControleOnline\Service\Print (api-platform-common#196);
+ * the public methods below stay as the entry points used by controllers and other modules.
+ */
 class PrintService
 {
-    private string $printDeviceType = 'PRINT';
-    private string $printerDeviceType = 'PRINTER';
-    private string $pdvDeviceType = 'PDV';
-    private string $displayDeviceType = 'DISPLAY';
-    private string $networkPrinterProtocol = 'network-ip-raw';
+    private string $printDeviceType = PrintDeviceResolver::PRINT;
+    private string $printerDeviceType = PrintDeviceResolver::PRINTER;
+    private string $pdvDeviceType = PrintDeviceResolver::PDV;
+    private string $networkPrinterProtocol = RawSpoolService::NETWORK_PRINTER_PROTOCOL;
     private string $pdvPrinterProtocol = 'pdv-text';
-    public const RAW_MAX_BYTES = 4194304;
-    public const SPOOL_PENDING = 'pending';
-    public const SPOOL_ERROR = 'error';
-    public const SPOOL_OPEN = 'open';
-    /** Reserved by one device that is printing it; never matches the realStatus=open filter. */
-    public const SPOOL_PRINTING = 'printing';
-    /** A device that reserved a spool and never confirmed (app died) loses the reservation after this. */
-    public const SPOOL_CLAIM_TTL_SECONDS = 180;
-    public const PRINT_REQUEST_EVENT = 'print.request';
-    public const PRINT_SPOOL_EVENT = 'print.spool';
+    public const RAW_MAX_BYTES = RawSpoolService::RAW_MAX_BYTES;
+    public const SPOOL_PENDING = RawSpoolService::SPOOL_PENDING;
+    public const SPOOL_ERROR = RawSpoolService::SPOOL_ERROR;
+    public const SPOOL_OPEN = RawSpoolService::SPOOL_OPEN;
+    public const SPOOL_PRINTING = SpoolClaimService::SPOOL_PRINTING;
+    public const SPOOL_CLAIM_TTL_SECONDS = SpoolClaimService::SPOOL_CLAIM_TTL_SECONDS;
+    public const PRINT_REQUEST_EVENT = PrintEventNotifier::PRINT_REQUEST_EVENT;
+    public const PRINT_SPOOL_EVENT = PrintEventNotifier::PRINT_SPOOL_EVENT;
     private string $networkCutMarker = '[__PRINT_CUT__]';
     private string $networkCutCommand = "\x1D\x56\x00";
     private string $networkCutSpacing = "\n\n\n";
@@ -39,8 +45,11 @@ class PrintService
     private $initialSpace = 8;
     private $totalChars = 48;
     private $text = '';
-    private string $networkPrinterManagerDeviceConfigKey = 'print-network-manager-device';
     protected static $logger;
+    private PrintDeviceResolver $deviceResolver;
+    private PrintEventNotifier $eventNotifier;
+    private RawSpoolService $rawSpoolService;
+    private SpoolClaimService $spoolClaimService;
 
     public function __construct(
         private EntityManagerInterface $entityManager,
@@ -53,6 +62,19 @@ class PrintService
         private ?IntegrationService $integrationService = null,
     ) {
         self::$logger = $loggerService->getLogger('print');
+        // Built here from the injected services so the constructor signature (and every caller) stays the same.
+        $this->deviceResolver = new PrintDeviceResolver($entityManager, $deviceService);
+        $this->eventNotifier = new PrintEventNotifier(self::$logger, $integrationService);
+        $this->rawSpoolService = new RawSpoolService(
+            $entityManager,
+            $fileService,
+            $statusService,
+            $security,
+            $websocketClient,
+            $this->deviceResolver,
+            $this->eventNotifier
+        );
+        $this->spoolClaimService = new SpoolClaimService($entityManager, $statusService);
     }
 
     public function addLine($prefix = '', $suffix = '', $delimiter = ' ')
@@ -118,59 +140,20 @@ class PrintService
         }
     }
 
-    /**
-     * Atomic reservation of an open spool (UPDATE ... WHERE status = open). Only one caller wins; the
-     * others get false (HTTP 409). The same claimer asking again keeps the reservation (retry safe).
-     * The reservation expires after SPOOL_CLAIM_TTL_SECONDS and the spool goes back to open.
-     */
+    /** Atomic reservation of an open spool; see SpoolClaimService (api-platform-common#200). */
     public function claimSpool(Spool $spool, string $claimer): bool
     {
-        $claimer = substr(trim($claimer), 0, 64);
-        $connection = $this->entityManager->getConnection();
-        $open = $this->statusService->discoveryStatus(self::SPOOL_OPEN, self::SPOOL_OPEN, 'print');
-        $printing = $this->statusService->discoveryStatus(self::SPOOL_PRINTING, self::SPOOL_PRINTING, 'print');
-        $now = (new \DateTimeImmutable('now'))->format('Y-m-d H:i:s');
-
-        $this->releaseStaleClaims();
-
-        $won = $connection->executeStatement(
-            'UPDATE spool SET status_id = :printing, claimed_at = :now, claimed_by = :by WHERE id = :id AND status_id = :open',
-            ['printing' => $printing->getId(), 'now' => $now, 'by' => $claimer, 'id' => $spool->getId(), 'open' => $open->getId()]
-        );
-        if ($won > 0) {
-            return true;
-        }
-
-        // Same device retrying (lost response): still its reservation.
-        return (int) $connection->executeStatement(
-            'UPDATE spool SET claimed_at = :now WHERE id = :id AND status_id = :printing AND claimed_by = :by',
-            ['now' => $now, 'id' => $spool->getId(), 'printing' => $printing->getId(), 'by' => $claimer]
-        ) > 0;
+        return $this->spoolClaimService->claimSpool($spool, $claimer);
     }
 
-    /** The device could not print (error): the spool goes back to the queue right away. */
     public function releaseSpool(Spool $spool, string $claimer): bool
     {
-        $open = $this->statusService->discoveryStatus(self::SPOOL_OPEN, self::SPOOL_OPEN, 'print');
-        $printing = $this->statusService->discoveryStatus(self::SPOOL_PRINTING, self::SPOOL_PRINTING, 'print');
-
-        return (int) $this->entityManager->getConnection()->executeStatement(
-            'UPDATE spool SET status_id = :open, claimed_at = NULL, claimed_by = NULL WHERE id = :id AND status_id = :printing AND claimed_by = :by',
-            ['open' => $open->getId(), 'id' => $spool->getId(), 'printing' => $printing->getId(), 'by' => substr(trim($claimer), 0, 64)]
-        ) > 0;
+        return $this->spoolClaimService->releaseSpool($spool, $claimer);
     }
 
-    /** Reservations nobody confirmed within the TTL go back to open (light UPDATE, run before reads/claims). */
     public function releaseStaleClaims(): int
     {
-        $open = $this->statusService->discoveryStatus(self::SPOOL_OPEN, self::SPOOL_OPEN, 'print');
-        $printing = $this->statusService->discoveryStatus(self::SPOOL_PRINTING, self::SPOOL_PRINTING, 'print');
-        $limit = (new \DateTimeImmutable('now'))->modify('-' . self::SPOOL_CLAIM_TTL_SECONDS . ' seconds')->format('Y-m-d H:i:s');
-
-        return (int) $this->entityManager->getConnection()->executeStatement(
-            'UPDATE spool SET status_id = :open, claimed_at = NULL, claimed_by = NULL WHERE status_id = :printing AND (claimed_at IS NULL OR claimed_at < :limit)',
-            ['open' => $open->getId(), 'printing' => $printing->getId(), 'limit' => $limit]
-        );
+        return $this->spoolClaimService->releaseStaleClaims();
     }
 
     /**
@@ -184,122 +167,32 @@ class PrintService
         string $contentBase64,
         ?string $type = null
     ): Spool {
-        $binary = $this->decodeRawContent($contentBase64);
-        [$printer, $printerType] = $this->resolveRawPrinter($printerDeviceId, $provider, $type);
+        $binary = $this->rawSpoolService->decodeRawContent($contentBase64);
+        [$printer, $printerType] = $this->deviceResolver->resolveRawPrinter($printerDeviceId, $provider, $type);
 
         return $this->addToSpool(
             $printer,
             $provider,
             base64_encode($binary),
             ['printProtocol' => $this->networkPrinterProtocol, 'type' => $printerType, 'raw' => true],
-            $this->resolveNotificationDevice($printer, $provider, null, $printerType)
+            $this->deviceResolver->resolveNotificationDevice($printer, $provider, null, $printerType)
         );
     }
 
-    /**
-     * A print request answered at once (api-platform-common#196, api-platform-integration#594): the spool exists as
-     * "pending" with no content yet, and the printing device is told by Firebase ("print.request") that work is on
-     * the way. The background service only prints "open" spools, so a pending one is never printed.
-     */
+    /** Pending spool answered at once, filled later by the worker; see RawSpoolService (api-platform-common#196). */
     public function createPendingRawSpool(string $printerDeviceId, People $provider, ?string $type = null): Spool
     {
-        [$printer, $printerType] = $this->resolveRawPrinter($printerDeviceId, $provider, $type);
-        $user = $this->security->getToken()?->getUser();
-        $fileOwner = $user instanceof User ? $user->getPeople() : $provider;
-
-        $spool = new Spool();
-        $spool->setDevice($printer);
-        $spool->setStatus($this->statusService->discoveryStatus(self::SPOOL_PENDING, self::SPOOL_PENDING, 'print'));
-        $spool->setFile($this->fileService->addFile($fileOwner, '', 'print', 'print', 'text', 'txt'));
-        if ($user instanceof User) {
-            $spool->setUser($user);
-        }
-        $this->entityManager->persist($spool);
-        $this->entityManager->flush();
-
-        $this->queuePrintEvent(
-            self::PRINT_REQUEST_EVENT,
-            $this->resolveNotificationDevice($printer, $provider, null, $printerType),
-            $spool,
-            $printer
-        );
-
-        return $spool;
+        return $this->rawSpoolService->createPendingRawSpool($printerDeviceId, $provider, $type);
     }
 
-    /** The worker built the job of a pending spool: the content goes in, the spool opens and the device is told. */
     public function fillRawSpool(Spool $spool, People $provider, string $contentBase64): Spool
     {
-        $binary = $this->decodeRawContent($contentBase64);
-        $printer = $spool->getDevice();
-        $printerType = $this->resolvePrinterDeviceType($printer, $provider);
-
-        $spool->getFile()->setContent(base64_encode($binary));
-        $spool->setStatus($this->statusService->discoveryStatus('open', 'open', 'print'));
-        $this->entityManager->flush();
-
-        $target = $this->resolveNotificationDevice($printer, $provider, null, $printerType);
-        $this->websocketClient->push($target, (string) json_encode([
-            'action' => 'print',
-            'store' => 'print',
-            'spoolId' => $spool->getId(),
-            'spool' => '/spools/' . $spool->getId(),
-            'device' => $printer->getDevice(),
-            'deviceId' => $printer->getId(),
-            'deviceType' => $printerType,
-            'printProtocol' => $this->networkPrinterProtocol,
-            'type' => $printerType,
-            'raw' => true,
-        ]));
-        $this->queuePrintEvent(self::PRINT_SPOOL_EVENT, $target, $spool, $printer);
-
-        return $spool;
+        return $this->rawSpoolService->fillRawSpool($spool, $provider, $contentBase64);
     }
 
-    /** The job of a pending spool could not be built: it stays in the queue as "error" (real status pending, like the
-     * integration errors) and is never printed, since the device only prints "open" spools. */
     public function failSpool(Spool $spool): Spool
     {
-        $spool->setStatus($this->statusService->discoveryStatus(self::SPOOL_PENDING, self::SPOOL_ERROR, 'print'));
-        $this->entityManager->flush();
-
-        return $spool;
-    }
-
-    private function decodeRawContent(string $contentBase64): string
-    {
-        $binary = base64_decode(preg_replace('/\s+/', '', $contentBase64) ?? '', true);
-        if ($binary === false || $binary === '') {
-            throw new \InvalidArgumentException('Raw print content must be non-empty base64.');
-        }
-        if (strlen($binary) > self::RAW_MAX_BYTES) {
-            throw new \InvalidArgumentException('Raw print content is too large; send one label per job.');
-        }
-
-        return $binary;
-    }
-
-    /** @return array{0: Device, 1: string} */
-    private function resolveRawPrinter(string $printerDeviceId, People $provider, ?string $type): array
-    {
-        $printer = $this->entityManager->getRepository(Device::class)->findOneBy([
-            'device' => trim($printerDeviceId),
-        ]);
-        if (!$printer instanceof Device) {
-            throw new \InvalidArgumentException('Printer device not found.');
-        }
-
-        $printerType = trim((string) $type) !== ''
-            ? $this->normalizeDeviceType($type)
-            : $this->resolvePrinterDeviceType($printer, $provider);
-        if (
-            !in_array($printerType, [$this->printDeviceType, $this->printerDeviceType], true) ||
-            !$this->deviceService->findDeviceConfig($printer, $provider, $printerType) instanceof DeviceConfig
-        ) {
-            throw new \InvalidArgumentException('Device is not a printer of this company.');
-        }
-
-        return [$printer, (string) $printerType];
+        return $this->rawSpoolService->failSpool($spool);
     }
 
     public function generatePrintData(Device $device, People $provider, ?array $aditionalData = []): Spool
@@ -318,7 +211,7 @@ class PrintService
                     $provider,
                     $requestedDeviceType
                 ) ??
-                $this->resolvePrinterDeviceType($resolvedPrinter, $provider)
+                $this->deviceResolver->resolvePrinterDeviceType($resolvedPrinter, $provider)
             )
             : $requestedDeviceType;
         $binaryOutput = $this->binaryOutput;
@@ -340,7 +233,7 @@ class PrintService
                 'printProtocol' => $printProtocol,
                 'type' => $resolvedPrinterType ?: $requestedDeviceType,
             ]),
-            $this->resolveNotificationDevice(
+            $this->deviceResolver->resolveNotificationDevice(
                 $resolvedPrinter,
                 $provider,
                 $device,
@@ -358,7 +251,7 @@ class PrintService
             ''
         ));
 
-        return $candidate !== '' ? $this->normalizeDeviceType($candidate) : null;
+        return $candidate !== '' ? $this->deviceResolver->normalizeDeviceType($candidate) : null;
     }
 
     private function resolveSpoolTargetDevice(
@@ -417,63 +310,16 @@ class PrintService
         );
 
         return $printerDeviceConfig instanceof DeviceConfig
-            ? $this->normalizeDeviceType($printerDeviceConfig->getType())
+            ? $this->deviceResolver->normalizeDeviceType($printerDeviceConfig->getType())
             : null;
     }
-
-    private function normalizeDeviceType(?string $deviceType): string
-    {
-        return strtoupper(trim((string) $deviceType));
-    }
-
-    private function resolvePrinterDeviceType(Device $device, People $provider): ?string
-    {
-        foreach ($this->deviceService->findDeviceConfigs($device, $provider) as $deviceConfig) {
-            $normalizedType = $this->normalizeDeviceType($deviceConfig?->getType());
-            if (in_array($normalizedType, [$this->printDeviceType, $this->printerDeviceType], true)) {
-                return $normalizedType;
-            }
-        }
-
-        return null;
-    }
-
-    private function resolveConfiguredDeviceType(
-        Device $device,
-        People $provider,
-        ?string $type = null
-    ): string
-    {
-        $resolvedType = trim((string) $type) !== ''
-            ? $this->normalizeDeviceType($type)
-            : '';
-        $deviceConfig = $this->deviceService->findDeviceConfig($device, $provider, $resolvedType);
-
-        return $deviceConfig instanceof DeviceConfig
-            ? $this->normalizeDeviceType($deviceConfig->getType())
-            : $resolvedType;
-    }
-
-    private function isNetworkPrinterDevice(
-        Device $device,
-        People $provider,
-        ?string $type = null
-    ): bool
-    {
-        return in_array(
-            $this->resolveConfiguredDeviceType($device, $provider, $type),
-            [$this->printDeviceType, $this->printerDeviceType],
-            true
-        );
-    }
-
     private function resolvePrintProtocol(
         Device $device,
         People $provider,
         ?string $type = null
     ): string
     {
-        $deviceType = $this->resolveConfiguredDeviceType($device, $provider, $type);
+        $deviceType = $this->deviceResolver->resolveConfiguredDeviceType($device, $provider, $type);
 
         if (in_array($deviceType, [$this->printDeviceType, $this->printerDeviceType], true)) {
             return $this->networkPrinterProtocol;
@@ -558,46 +404,6 @@ class PrintService
 
         return rtrim($payload, "\n");
     }
-
-    private function resolveNotificationDevice(
-        Device $printer,
-        People $provider,
-        ?Device $gatewayDevice = null,
-        ?string $printerType = null,
-        ?string $gatewayType = null
-    ): Device
-    {
-        if (
-            $gatewayDevice instanceof Device &&
-            $gatewayDevice->getId() !== $printer->getId() &&
-            $this->isNetworkPrinterDevice($printer, $provider, $printerType) &&
-            $this->resolveConfiguredDeviceType($gatewayDevice, $provider, $gatewayType) === $this->displayDeviceType
-        ) {
-            return $gatewayDevice;
-        }
-
-        $deviceConfig = $this->deviceService->findDeviceConfig($printer, $provider, $printerType);
-
-        if (!$deviceConfig instanceof DeviceConfig) {
-            return $printer;
-        }
-
-        $configs = $deviceConfig->getConfigs(true);
-        $managerDeviceId = trim((string) (
-            $configs[$this->networkPrinterManagerDeviceConfigKey] ?? ''
-        ));
-
-        if ($managerDeviceId === '') {
-            return $printer;
-        }
-
-        $managerDevice = $this->entityManager->getRepository(Device::class)->findOneBy([
-            'device' => $managerDeviceId,
-        ]);
-
-        return $managerDevice instanceof Device ? $managerDevice : $printer;
-    }
-
     public function addToSpool(
         Device $printer,
         People $provider,
@@ -631,40 +437,15 @@ class PrintService
         $data["deviceId"] = $printer->getId();
         $data["deviceType"] =
             $this->resolveAdditionalDataDeviceType($data) ??
-            $this->resolvePrinterDeviceType($printer, $provider) ??
-            $this->resolveConfiguredDeviceType($printer, $provider);
+            $this->deviceResolver->resolvePrinterDeviceType($printer, $provider) ??
+            $this->deviceResolver->resolveConfiguredDeviceType($printer, $provider);
 
         $targetNotificationDevice = $notificationDevice instanceof Device
             ? $notificationDevice
-            : $this->resolveNotificationDevice($printer, $provider);
+            : $this->deviceResolver->resolveNotificationDevice($printer, $provider);
         $this->websocketClient->push($targetNotificationDevice, json_encode($data));
-        $this->queuePrintEvent(self::PRINT_SPOOL_EVENT, $targetNotificationDevice, $spool, $printer);
+        $this->eventNotifier->queue(self::PRINT_SPOOL_EVENT, $targetNotificationDevice, $spool, $printer);
 
         return $spool;
-    }
-
-    /**
-     * Also wakes the printing device by Firebase (api-platform-common#192): a "print.spool" PushNotification
-     * that the integration worker sends as a data-only FCM message, so the background service prints even with
-     * the app closed. The WebSocket push above stays as is; a failure here never blocks the spool.
-     */
-    private function queuePrintEvent(string $event, Device $targetNotificationDevice, Spool $spool, Device $printer): void
-    {
-        if (!$this->integrationService instanceof IntegrationService) {
-            return;
-        }
-
-        try {
-            $this->integrationService->addIntegration((string) json_encode([
-                'event' => $event,
-                'spoolId' => $spool->getId(),
-                'device' => $printer->getDevice(),
-            ]), 'PushNotification', $targetNotificationDevice);
-        } catch (\Throwable $exception) {
-            self::$logger->warning('Print wake-up push not queued', [
-                'spoolId' => $spool->getId(),
-                'class' => $exception::class,
-            ]);
-        }
     }
 }
