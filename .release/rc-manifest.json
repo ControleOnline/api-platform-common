@@ -1,25 +1,23 @@
 {
-  "version": "1.0.49",
+  "version": "1.0.50",
   "rc": 1,
-  "branch": "rc/1.0.49-rc.1",
-  "baseMaster": "109f29ac1d79097c77f4840d123cc39dd3c87f1c",
+  "branch": "rc/1.0.50-rc.1",
+  "baseMaster": "27edc64194b8b27e75f13ceac4ec16f13e4d13cd",
   "tasks": [
-    1144
+    455
   ],
   "coveredIssues": [
-    "ControleOnline/api-community#1144"
+    "ControleOnline/api-platform-integration#455"
   ],
-  "taskRepository": "ControleOnline/api-community",
+  "taskRepository": "ControleOnline/api-platform-integration",
   "frozen": true,
   "repositories": {
-    "ControleOnline/api-platform-common": "109f29ac1d79097c77f4840d123cc39dd3c87f1c"
+    "ControleOnline/api-platform-common": "27edc64194b8b27e75f13ceac4ec16f13e4d13cd"
   },
   "sources": {
-    "task-1144": [
-      "a83f440",
-      "32199b4",
-      "285e861"
+    "task-455": [
+      "a4b45f8aacace1f513ae68a3b9dc9eb8b60bacf7"
     ]
   },
-  "validation": "master + cherry-pick -x só dos commits da task #1144. Testado junto com as outras RCs da task no kernel da API: catálogo, acesso e recusas. Aguardando autorização de produção."
+  "validation": "master + um commit, com testes. Producao autorizada pelo solicitante."
 }
