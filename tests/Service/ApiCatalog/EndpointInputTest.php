@@ -25,6 +25,7 @@ final class EndpointInputTest extends TestCase
         'properties' => [
             'price' => ['type' => 'number', 'exclusiveMinimum' => 0],
             'sku' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 5],
+            'due' => ['type' => ['string', 'null'], 'pattern' => '^\d{4}$'],
         ],
         'required' => ['price'],
         'additionalProperties' => false,
@@ -41,6 +42,13 @@ final class EndpointInputTest extends TestCase
     public function testReadsBody(): void
     {
         self::assertSame(['price' => 9.5, 'sku' => 'ab'], EndpointInput::read($this->write('{"price":9.5,"sku":" ab "}'), self::WRITE));
+    }
+
+    public function testNullClearsAFieldThatAcceptsIt(): void
+    {
+        self::assertSame(['price' => 1, 'due' => null], EndpointInput::read($this->write('{"price":1,"due":null}'), self::WRITE));
+        self::assertSame(['price' => 1, 'due' => '2027'], EndpointInput::read($this->write('{"price":1,"due":"2027"}'), self::WRITE));
+        self::assertSame(['price' => 1], EndpointInput::read($this->write('{"price":1,"sku":null}'), self::WRITE));
     }
 
     #[DataProvider('invalidReads')]
@@ -76,6 +84,7 @@ final class EndpointInputTest extends TestCase
         yield 'zero price' => ['{"price":0}', 'price is invalid'];
         yield 'text price' => ['{"price":"9"}', 'price is invalid'];
         yield 'too long' => ['{"price":1,"sku":"abcdef"}', 'sku is invalid'];
+        yield 'pattern' => ['{"price":1,"due":"2027x"}', 'due is invalid'];
         yield 'unknown field' => ['{"price":1,"admin":true}', 'Unknown field: admin'];
     }
 
