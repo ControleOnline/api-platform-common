@@ -26,7 +26,7 @@ final class EndpointInput
 
         $query = $request->query->all();
         $required = $endpoint['required'] ?? [];
-        foreach ($endpoint['query'] ?? [] as $name => $schema) {
+        foreach ((array) ($endpoint['query'] ?? []) as $name => $schema) {
             $raw = $query[$name] ?? null;
             if ($raw === null || $raw === '') {
                 if (in_array($name, $required, true)) {
@@ -59,6 +59,10 @@ final class EndpointInput
 
         $values = [];
         foreach ($properties as $name => $definition) {
+            if (array_key_exists($name, $payload) && $payload[$name] === null && in_array('null', (array) ($definition['type'] ?? []), true)) {
+                $values[$name] = null; // clears the field
+                continue;
+            }
             if (($payload[$name] ?? null) === null || $payload[$name] === '') {
                 if (in_array($name, $schema['required'] ?? [], true)) {
                     throw new \InvalidArgumentException("{$name} is required");
@@ -92,7 +96,7 @@ final class EndpointInput
     /** @param array<string, mixed> $schema */
     private static function value(string $name, mixed $value, array $schema): mixed
     {
-        $type = $schema['type'] ?? null;
+        $type = is_array($schema['type'] ?? null) ? array_values(array_diff($schema['type'], ['null']))[0] ?? null : $schema['type'] ?? null;
         $valid = match ($type) {
             'integer' => is_int($value),
             'number' => is_int($value) || is_float($value),
@@ -108,7 +112,8 @@ final class EndpointInput
         if ($valid && $type === 'string') {
             $value = trim($value);
             $length = mb_strlen($value);
-            $valid = $length >= ($schema['minLength'] ?? 0) && $length <= ($schema['maxLength'] ?? PHP_INT_MAX);
+            $valid = $length >= ($schema['minLength'] ?? 0) && $length <= ($schema['maxLength'] ?? PHP_INT_MAX)
+                && (!isset($schema['pattern']) || preg_match('~' . str_replace('~', '\~', $schema['pattern']) . '~uD', $value) === 1);
         }
         if (!$valid || (isset($schema['enum']) && !in_array($value, $schema['enum'], true))) {
             throw new \InvalidArgumentException("{$name} is invalid");
