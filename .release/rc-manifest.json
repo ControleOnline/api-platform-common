@@ -1,14 +1,25 @@
 {
-  "version": "1.0.48",
+  "version": "1.0.49",
   "rc": 1,
-  "branch": "rc/1.0.48-rc.1",
-  "baseMaster": "d04a1fa92b4127f1860c87ebeb255496134148ce",
-  "tasks": [196],
-  "coveredIssues": ["ControleOnline/api-platform-common#196"],
-  "taskRepository": "ControleOnline/api-platform-common",
+  "branch": "rc/1.0.49-rc.1",
+  "baseMaster": "109f29ac1d79097c77f4840d123cc39dd3c87f1c",
+  "tasks": [
+    1144
+  ],
+  "coveredIssues": [
+    "ControleOnline/api-community#1144"
+  ],
+  "taskRepository": "ControleOnline/api-community",
   "frozen": true,
-  "repositories": {"ControleOnline/api-platform-common": "d04a1fa92b4127f1860c87ebeb255496134148ce"},
-  "sources": {"task-196": ["2e0f168"]},
-  "validation": "master (v1.0.47, já com o claim atômico da #200) + cherry-pick -x do refactor 2e0f168 (PR #203): extrai RawSpoolService, SpoolClaimService, PrintDeviceResolver e PrintEventNotifier do PrintService, mesma API pública. Arquivos de src/Service/Print* idênticos a task-196. QA e Security aceitos em 2e0f168 (#196). A primeira entrega da #196 já saiu na v1.0.46.",
-  "force_deploy": true
+  "repositories": {
+    "ControleOnline/api-platform-common": "109f29ac1d79097c77f4840d123cc39dd3c87f1c"
+  },
+  "sources": {
+    "task-1144": [
+      "a83f440",
+      "32199b4",
+      "285e861"
+    ]
+  },
+  "validation": "master + cherry-pick -x só dos commits da task #1144. Testado junto com as outras RCs da task no kernel da API: catálogo, acesso e recusas. Aguardando autorização de produção."
 }
