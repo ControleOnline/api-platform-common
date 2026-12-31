@@ -3,6 +3,8 @@
 namespace ControleOnline\Service;
 
 use ControleOnline\Entity\CronJob;
+use ControleOnline\Registry\PgCronJobStore;
+use ControleOnline\Registry\PgTenancyRegistry;
 use Cron\CronExpression;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
@@ -14,6 +16,24 @@ class CronJobService
         private Connection $connection,
         private DatabaseSwitchService $databaseSwitchService,
     ) {}
+
+    private ?PgCronJobStore $pgCronJobs = null;
+    private ?PgTenancyRegistry $pgTenants = null;
+
+    /**
+     * With TENANCY_REGISTRY=pgsql the central tables live in Postgres (api-platform-multi-tenancy#61).
+     * Older multi-tenancy versions have no PgCronJobStore and keep reading MySQL.
+     */
+    private function usesPgRegistry(): bool
+    {
+        if (!class_exists(PgCronJobStore::class) || !PgTenancyRegistry::enabled()) {
+            return false;
+        }
+        $this->pgCronJobs ??= new PgCronJobStore();
+        $this->pgTenants ??= new PgTenancyRegistry();
+
+        return true;
+    }
 
     public function getConfiguredJobs(?string $serverHost = null): array
     {
@@ -77,6 +97,9 @@ class CronJobService
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
         $this->connection->close();
+        if ($this->usesPgRegistry()) {
+            $this->pgCronJobs->close();
+        }
     }
 
     public function recordExecution(
@@ -128,7 +151,8 @@ class CronJobService
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
 
-        if (!$this->tableExists('log')) {
+        // The Postgres registry has no `log` table.
+        if ($this->usesPgRegistry() || !$this->tableExists('log')) {
             return 0;
         }
 
@@ -145,6 +169,12 @@ class CronJobService
     public function findCronJobEntity(int $id): ?CronJob
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
+
+        if ($this->usesPgRegistry()) {
+            $row = $this->pgCronJobs->get($id);
+
+            return $row ? $this->buildCronJobEntity($this->normalizeConfiguredJob($id, $row) ?? []) : null;
+        }
 
         if (!$this->tableExists('cron_jobs')) {
             return null;
@@ -191,7 +221,7 @@ class CronJobService
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
 
-        if (!$this->tableExists('cron_jobs')) {
+        if (!$this->usesPgRegistry() && !$this->tableExists('cron_jobs')) {
             throw new \RuntimeException('Central cron_jobs table is not available.');
         }
 
@@ -204,6 +234,17 @@ class CronJobService
             'command' => $cronJob->getCommand(),
             'arguments' => json_encode($cronJob->getArguments(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         ];
+        if ($this->usesPgRegistry()) {
+            $payload['enabled'] = $cronJob->isEnabled();
+            if ($cronJob->getId() > 0) {
+                $this->pgCronJobs->update($cronJob->getId(), $payload);
+
+                return $cronJob;
+            }
+
+            return $cronJob->setId($this->pgCronJobs->create($payload));
+        }
+
         $types = [
             'scope' => ParameterType::STRING,
             'title' => ParameterType::STRING,
@@ -267,6 +308,12 @@ class CronJobService
         }
 
         $this->databaseSwitchService->switchBackToOriginalDatabase();
+        if ($this->usesPgRegistry()) {
+            $this->pgCronJobs->delete($id);
+
+            return;
+        }
+
         $this->connection->executeStatement(
             'DELETE FROM `cron_jobs` WHERE `id` = :id',
             ['id' => $id],
@@ -380,6 +427,10 @@ class CronJobService
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
 
+        if ($this->usesPgRegistry()) {
+            return $this->pgCronJobs->list();
+        }
+
         if (!$this->tableExists('cron_jobs')) {
             return [];
         }
@@ -404,6 +455,10 @@ class CronJobService
     private function getTargetTenants(array $job, ?string $serverHost = null): array
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
+
+        if ($this->usesPgRegistry()) {
+            return $this->onePerDatabase($this->getInstalledPgTenants(trim((string) $serverHost)));
+        }
 
         if (!$this->tableExists('tenancies')) {
             return [];
@@ -451,6 +506,21 @@ class CronJobService
             $types
         )->fetchAllAssociative();
 
+        return $this->onePerDatabase($rows);
+    }
+
+    private function getInstalledPgTenants(string $serverHost): array
+    {
+        if ($serverHost === '') {
+            return $this->pgTenants->findInstalledTenants();
+        }
+        $serverId = $this->normalizeNullableInt($this->pgTenants->findTenantByDomain($serverHost)['server_id'] ?? null);
+
+        return $serverId === null ? [] : $this->pgTenants->findInstalledTenants($serverId);
+    }
+
+    private function onePerDatabase(array $rows): array
+    {
         // tenancies.server_id is the tenant database: several hostnames (aliases) can share it. A job runs
         // once per database, through its first hostname, or the same queue would be consumed concurrently
         // by every alias (api-platform-common#122).
@@ -467,6 +537,10 @@ class CronJobService
     public function findTenantByDomain(string $domain): ?array
     {
         $this->databaseSwitchService->switchBackToOriginalDatabase();
+
+        if ($this->usesPgRegistry()) {
+            return $this->pgTenants->findTenantByDomain($domain);
+        }
 
         $row = $this->connection->fetchAssociative(
             'SELECT `id`, `server_id`, `app_host` FROM `tenancies` WHERE `app_host` = :domain LIMIT 1',
