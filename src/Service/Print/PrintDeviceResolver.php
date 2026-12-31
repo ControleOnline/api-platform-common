@@ -90,6 +90,26 @@ class PrintDeviceResolver
         return [$printer, (string) $printerType];
     }
 
+    /** Configs of every PRINT/PRINTER config of the printer device (any company: a spool has no provider). */
+    public function printerConfigs(Device $printer): array
+    {
+        $merged = [];
+        foreach ($this->entityManager->getRepository(DeviceConfig::class)->findBy(['device' => $printer], ['id' => 'ASC']) as $deviceConfig) {
+            if ($deviceConfig instanceof DeviceConfig && $this->isPrinterType($this->normalizeDeviceType($deviceConfig->getType()))) {
+                $configs = $deviceConfig->getConfigs(true);
+                $merged = array_merge($merged, is_array($configs) ? $configs : []);
+            }
+        }
+
+        return $merged;
+    }
+
+    /** Whether this device may take the printer's spools (gateway model, api-platform-integration#637). */
+    public function gatewayAllows(Device $printer, string $claimer): bool
+    {
+        return PrintGateway::allows($this->printerConfigs($printer), $claimer);
+    }
+
     /** The device that must receive the push: a DISPLAY gateway, the printer's manager device or the printer itself. */
     public function resolveNotificationDevice(
         Device $printer,
@@ -105,6 +125,14 @@ class PrintDeviceResolver
             $this->resolveConfiguredDeviceType($gatewayDevice, $provider, $gatewayType) === self::DISPLAY
         ) {
             return $gatewayDevice;
+        }
+
+        $gatewayId = PrintGateway::gatewayOf($this->printerConfigs($printer));
+        if ($gatewayId !== null) {
+            $gateway = $this->entityManager->getRepository(Device::class)->findOneBy(['device' => $gatewayId]);
+            if ($gateway instanceof Device) {
+                return $gateway;
+            }
         }
 
         $deviceConfig = $this->deviceService->findDeviceConfig($printer, $provider, $printerType);
