@@ -33,6 +33,19 @@ services:
     _instanceof:
         ControleOnline\Service\Imports\ImportProcessorInterface:
             tags: ['app.import_processor']
+
+    ControleOnline\Service\ApiCatalog\ApiCatalog:
+        public: true
+        autowire: false
+        arguments:
+            $contributors: !tagged_iterator controleonline.api_catalog
+            $resourceNameCollectionFactory: '@?api_platform.metadata.resource.name_collection_factory'
+            $resourceMetadataCollectionFactory: '@?api_platform.metadata.resource.metadata_collection_factory'
+            $filterLocator: '@?api_platform.filter_locator'
+            $resourceAccessChecker: '@?api_platform.security.resource_access_checker'
+            $requestStack: '@request_stack'
+            $excludedPaths: ['/mcp', '/oauth', '/.well-known', '/_', '/docs', '/contexts', '/errors', '/validation_errors', '/token', '/api-catalog']
+            $logger: '@?logger'
     ControleOnline\Service\Imports\ImportProcessorResolver:
         arguments:
             $processors: !tagged_iterator app.import_processor

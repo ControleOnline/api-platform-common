@@ -141,6 +141,14 @@ class PrintService
     }
 
     /** Atomic reservation of an open spool; see SpoolClaimService (api-platform-common#200). */
+    /** Gateway model (api-platform-integration#637): false when the printer names another device as gateway. */
+    public function claimAllowed(Spool $spool, string $claimer): bool
+    {
+        $printer = $spool->getDevice();
+
+        return !$printer instanceof Device || $this->deviceResolver->gatewayAllows($printer, $claimer);
+    }
+
     public function claimSpool(Spool $spool, string $claimer): bool
     {
         return $this->spoolClaimService->claimSpool($spool, $claimer);

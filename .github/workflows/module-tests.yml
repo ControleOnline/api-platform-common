@@ -58,6 +58,14 @@ jobs:
         working-directory: host
         run: vendor/bin/phpunit -c vendor/controleonline/common/phpunit.xml.dist --testdox vendor/controleonline/common/tests/Service/TranslateServiceTest.php
 
+      # Named step so the run log lists each per-screen theme cleanup test
+      # (app-community#1460); the full suite below also covers them.
+      - name: Run theme per-screen key cleanup tests
+        working-directory: host
+        run: >-
+          vendor/bin/phpunit -c vendor/controleonline/common/phpunit.xml.dist --testdox
+          --filter '/ScreenThemeKeysTest|RemoveScreenThemeKeysMigrationTest/'
+
       - name: Run common module test suite
         working-directory: host
         # Known stale tests already failing on dev are excluded by name until
