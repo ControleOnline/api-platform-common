@@ -2,6 +2,8 @@
 
 namespace ControleOnline\Service;
 
+use ControleOnline\Registry\PgCronJobStore;
+use ControleOnline\Registry\PgTenancyRegistry;
 use Doctrine\DBAL\Connection;
 
 class ServerService
@@ -24,7 +26,8 @@ class ServerService
         $this->databaseSwitchService->switchBackToOriginalDatabase();
 
         try {
-            $server = $this->connection->fetchAssociative(
+            // Same condition as CronJobService: older multi-tenancy versions keep reading MySQL.
+            $server = class_exists(PgCronJobStore::class) && PgTenancyRegistry::enabled() ? (new PgTenancyRegistry())->findServerByDomain($normalizedDomain) : $this->connection->fetchAssociative(
                 'SELECT
                     servers.`host`,
                     servers.`user` AS server_user,
