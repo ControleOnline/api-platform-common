@@ -19,6 +19,7 @@ final class ApiAreasTest extends TestCase
     public static function files(): iterable
     {
         yield 'module' => ['orders', '/home/x/sistemas/controleonline/api/vendor/controleonline/orders/src/Entity/Order.php'];
+        yield 'health' => ['health', '/app/vendor/controleonline/health/src/Entity/HealthMetric.php'];
         yield 'Windows' => ['financial', 'D:\\ControleOnline\\api\\vendor\\controleonline\\financial\\src\\Entity\\Invoice.php'];
         yield 'module without an area' => ['system', '/app/vendor/controleonline/common/src/Entity/File.php'];
         yield 'application class' => ['system', '/srv/controleonline/api/src/Entity/X.php'];
