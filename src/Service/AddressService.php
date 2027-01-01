@@ -165,9 +165,7 @@ class AddressService
       'district' => $district,
       'street' => $streetName
     ];
-    $street =  $this->manager->getRepository(Street::class)->findOneBy($search)
-      // The table allows one street per district (key street_2), whatever its CEP.
-      ?? $this->manager->getRepository(Street::class)->findOneBy(['district' => $district, 'street' => $streetName]);
+    $street =  $this->manager->getRepository(Street::class)->findOneBy($search);
 
     if (!$street) {
       $street = new Street();

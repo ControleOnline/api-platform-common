@@ -79,6 +79,10 @@ class PrintController extends AbstractController
             return new JsonResponse(['error' => 'device is required.'], Response::HTTP_BAD_REQUEST);
         }
         try {
+            if (!$this->printService->claimAllowed($spool, $claimer)) {
+                // The printer names another device as its gateway: this one only sends jobs to it.
+                return new JsonResponse(['success' => false, 'claimed' => false, 'error' => 'not_gateway'], Response::HTTP_FORBIDDEN);
+            }
             if ($this->printService->claimSpool($spool, $claimer)) {
                 return new JsonResponse(['success' => true, 'claimed' => true], Response::HTTP_OK);
             }
