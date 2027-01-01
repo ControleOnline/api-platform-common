@@ -26,6 +26,7 @@ final class ApiAreas
         'integration' => 'Integrações',
         'users' => 'Usuários e acesso',
         'report' => 'Relatórios',
+        'health' => 'Saúde da própria pessoa: peso, composição corporal, passos, sono e aparelhos',
         self::OTHER => 'Configurações, arquivos e dados de apoio',
     ];
 
@@ -36,10 +37,10 @@ final class ApiAreas
         'Contract' => 'contrato', 'Country' => 'país', 'Courier' => 'entregador motoboy', 'Cron' => 'agendamento rotina',
         'Delivery' => 'entrega frete', 'Device' => 'dispositivo equipamento', 'Display' => 'tela painel',
         'District' => 'bairro', 'Document' => 'documento cpf cnpj', 'Email' => 'e-mail', 'Employee' => 'funcionário',
-        'File' => 'arquivo anexo', 'Hour' => 'hora horário', 'Import' => 'importação', 'Insights' => 'indicadores resumo',
+        'File' => 'arquivo anexo', 'Health' => 'saúde', 'Hour' => 'hora horário', 'Import' => 'importação', 'Insights' => 'indicadores resumo',
         'Inventory' => 'estoque saldo depósito', 'Invoice' => 'fatura conta cobrança boleto', 'Language' => 'idioma',
         'Link' => 'vínculo', 'Log' => 'histórico auditoria', 'Logistic' => 'logística entrega', 'Mdfe' => 'manifesto fiscal',
-        'Notification' => 'notificação aviso', 'Order' => 'pedido venda', 'Package' => 'pacote plano',
+        'Metric' => 'medida', 'Notification' => 'notificação aviso', 'Order' => 'pedido venda', 'Package' => 'pacote plano',
         'Payment' => 'pagamento', 'People' => 'cliente pessoa empresa fornecedor', 'Phone' => 'telefone celular',
         'Product' => 'produto item', 'Queue' => 'fila produção', 'Routes' => 'rota', 'Schedule' => 'escala agenda horário',
         'Showcase' => 'vitrine', 'Shipments' => 'envio etiqueta', 'Spool' => 'impressão', 'State' => 'estado uf',
